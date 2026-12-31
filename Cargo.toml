@@ -1,6 +1,6 @@
 [package]
 name = "vortexwall"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Watches auth logs and actively blackholes offending IPs via nftables"
 authors = ["Cybercore Tech <dev@cybercoretech.net>"]

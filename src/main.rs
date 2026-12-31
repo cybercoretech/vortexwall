@@ -1,17 +1,21 @@
 mod bans;
+mod blocklist;
 mod config;
 mod detector;
 mod engine;
+mod filter;
 mod net;
 mod nft;
 mod state;
 
 use clap::Parser;
 use engine::{Action, Engine};
+use filter::Filter;
 use net::Net;
 use state::State;
 use std::io;
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -61,6 +65,15 @@ struct Args {
     /// ban, gone — and exit. Stop the service first, or it rebuilds the table.
     #[arg(long)]
     teardown: bool,
+
+    /// Check the config and every filter it uses, and exit.
+    #[arg(long)]
+    check: bool,
+
+    /// Download the shared blocklists chosen in the config and exit. Run by
+    /// vortexwall-blocklists.timer once a day.
+    #[arg(long)]
+    update_blocklists: bool,
 
     /// Create the nftables table/set/chain (idempotent) and exit, without
     /// starting the log-watching loop. For testing the firewall mechanism
@@ -157,16 +170,35 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Tails one systemd unit's journal, sending every line down `tx`. If
-/// journalctl exits (which shouldn't happen under `-f`), it is restarted from
-/// where it stopped, so nothing logged in between is missed.
-async fn watch_service(service: String, tx: mpsc::Sender<String>) {
+/// A line from one of the watched logs, and which one.
+type Line = (usize, String);
+
+/// Follow one log for good, sending every line down `tx`. If the program
+/// doing the reading exits (which shouldn't happen), it is started again; a
+/// journal then continues where it stopped, so nothing in between is missed.
+async fn follow(index: usize, watch: config::WatchConfig, tx: mpsc::Sender<Line>) {
+    let source = watch.source();
     let mut since = unix_now();
     loop {
-        println!("[watch] tailing journal for {service}");
-        let child = TokioCommand::new("journalctl")
-            .args(["-f", "-u", &service, "-o", "cat", "--since"])
-            .arg(format!("@{since}"))
+        println!("[watch] following {source}");
+        let mut command = match (&watch.service, &watch.file) {
+            (None, Some(file)) => {
+                // -F keeps going when the log is rotated.
+                let mut c = TokioCommand::new("tail");
+                c.args(["-n", "0", "-F", "--"]).arg(file);
+                c
+            }
+            _ => {
+                // JSON, because plain output prints a line break inside an
+                // entry as if a new entry started there.
+                let mut c = TokioCommand::new("journalctl");
+                c.args(["-f", "-u", &source, "-o", "json", "--all"]);
+                c.arg("--output-fields=MESSAGE").arg("--since");
+                c.arg(format!("@{since}"));
+                c
+            }
+        };
+        let child = command
             .stdout(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn();
@@ -176,17 +208,42 @@ async fn watch_service(service: String, tx: mpsc::Sender<String>) {
                 if let Some(stdout) = child.stdout.take() {
                     // Not `lines()`: that gives up at the first invalid UTF-8.
                     let mut lines = BufReader::new(stdout).split(b'\n');
-                    while let Ok(Some(line)) = lines.next_segment().await {
-                        let _ = tx.send(String::from_utf8_lossy(&line).into_owned()).await;
+                    while let Ok(Some(raw)) = lines.next_segment().await {
+                        let line = if watch.service.is_some() {
+                            journal_message(&raw)
+                        } else {
+                            Some(String::from_utf8_lossy(&raw).into_owned())
+                        };
+                        if let Some(line) = line {
+                            let _ = tx.send((index, line)).await;
+                        }
                     }
                 }
                 since = unix_now();
-                eprintln!("[watch] journalctl for {service} exited — restarting in 10s");
+                eprintln!("[watch] stopped following {source} — trying again in 10s");
             }
-            Err(e) => eprintln!("[watch] failed to spawn journalctl for {service}: {e}"),
+            Err(e) => eprintln!("[watch] couldn't follow {source}: {e}"),
         }
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
+}
+
+/// The message in one `journalctl -o json` entry, always as a single line.
+fn journal_message(entry: &[u8]) -> Option<String> {
+    let entry: serde_json::Value = serde_json::from_slice(entry).ok()?;
+    let message = match entry.get("MESSAGE")? {
+        serde_json::Value::String(text) => text.clone(),
+        // Anything that isn't clean UTF-8 arrives as a list of bytes.
+        serde_json::Value::Array(bytes) => {
+            let bytes: Vec<u8> = bytes
+                .iter()
+                .filter_map(|b| b.as_u64()?.try_into().ok())
+                .collect();
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+        _ => return None,
+    };
+    Some(message.replace(['\n', '\r'], "?"))
 }
 
 /// Teach the lockout guard about logins from before the daemon started.
@@ -194,9 +251,10 @@ async fn learn_past_logins(engine: &mut Engine, cfg: &config::AppConfig) {
     if cfg.trust_login_days == 0 {
         return;
     }
-    for watch in &cfg.watch {
+    for watch in cfg.watch.iter().filter(|w| w.filter == config::SSHD) {
+        let source = watch.source();
         let output = TokioCommand::new("journalctl")
-            .args(["-u", &watch.service, "-o", "short-unix", "-q", "--no-pager"])
+            .args(["-u", &source, "-o", "short-unix", "-q", "--no-pager"])
             .args(["--grep", "^Accepted ", "--since"])
             .arg(format!("-{} days", cfg.trust_login_days))
             .output()
@@ -210,7 +268,7 @@ async fn learn_past_logins(engine: &mut Engine, cfg: &config::AppConfig) {
                 if !output.status.success() && !output.stderr.is_empty() {
                     eprintln!(
                         "[guard] couldn't read past logins for {}: {}",
-                        watch.service,
+                        source,
                         String::from_utf8_lossy(&output.stderr).trim()
                     );
                 }
@@ -228,18 +286,66 @@ async fn learn_past_logins(engine: &mut Engine, cfg: &config::AppConfig) {
 /// How often to drop stale tracking state and check the table is still there.
 const UPKEEP_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Rebuild the table, with every unexpired ban, if something removed it.
-fn check_table(bans: &mut bans::ActiveBans) -> io::Result<()> {
-    if nft::is_ready()? {
-        bans.keep_only(&nft::list_banned()?);
+/// The addresses blocklists block, and the ones they may not.
+#[derive(Default, PartialEq)]
+struct Lists {
+    blocked: Vec<Net>,
+    allowed: Vec<Net>,
+}
+
+/// What this daemon has put in the firewall.
+#[derive(Default)]
+struct Firewall {
+    bans: bans::ActiveBans,
+    lists: Lists,
+}
+
+/// Bring the blocklists in the firewall up to date: after a new download, a
+/// new login, or a rebuilt table.
+fn refresh_lists(
+    firewall: &mut Firewall,
+    cfg: &config::AppConfig,
+    engine: &Engine,
+) -> io::Result<()> {
+    if cfg.blocklists.is_empty() {
         return Ok(());
     }
-    let restore = bans.remaining(unix_now());
+    let wanted = Lists {
+        blocked: blocklist::read(
+            &cfg.blocklists,
+            &blocklist::default_dir(),
+            SystemTime::now(),
+        ),
+        allowed: engine.never_blocked(unix_now()),
+    };
+    if wanted == firewall.lists {
+        return Ok(());
+    }
+    nft::set_blocklists(&wanted.blocked, &wanted.allowed)?;
+    if wanted.blocked != firewall.lists.blocked {
+        println!(
+            "[blocklists] blocking {} listed addresses and ranges",
+            wanted.blocked.len()
+        );
+    }
+    firewall.lists = wanted;
+    Ok(())
+}
+
+/// Rebuild the table, with every unexpired ban, if something removed it.
+fn check_table(firewall: &mut Firewall) -> io::Result<()> {
+    if nft::is_ready()? {
+        firewall.bans.keep_only(&nft::list_banned()?);
+        return Ok(());
+    }
+    let restore = firewall.bans.remaining(unix_now());
     eprintln!(
         "[nftables] table was removed by something else — rebuilding it with {} ban(s)",
         restore.len()
     );
     nft::setup()?;
+    let lists = &firewall.lists;
+    nft::set_blocklists(&lists.blocked, &lists.allowed)?;
     for (net, left) in restore {
         nft::ban(net, left)?;
     }
@@ -248,18 +354,18 @@ fn check_table(bans: &mut bans::ActiveBans) -> io::Result<()> {
 
 /// Ban a block and remember it. If nftables refuses, the table may just have
 /// been wiped, so check it and try once more before giving up.
-fn ban(net: Net, secs: u64, bans: &mut bans::ActiveBans) -> io::Result<()> {
+fn ban(net: Net, secs: u64, firewall: &mut Firewall) -> io::Result<()> {
     if nft::ban(net, secs).is_err() {
-        check_table(bans)?;
+        check_table(firewall)?;
         nft::ban(net, secs)?;
     }
-    bans.add(net, unix_now() + secs);
+    firewall.bans.add(net, unix_now() + secs);
     Ok(())
 }
 
 /// Load the saved history. Losing it only makes bans shorter, so a problem
 /// is reported and worked around rather than leaving the box unprotected.
-fn load_state(path: &std::path::Path, dry_run: bool) -> State {
+fn load_state(path: &Path, dry_run: bool) -> State {
     State::load(path).unwrap_or_else(|e| {
         eprintln!("[state] {e} — starting with an empty history");
         let aside = path.with_extension("damaged");
@@ -274,11 +380,13 @@ fn invalid(e: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, e)
 }
 
-fn load_config(args: &Args) -> io::Result<config::AppConfig> {
+/// `enforce`: these settings decide on real bans, so only root may have
+/// written them.
+fn load_config(args: &Args, enforce: bool) -> io::Result<(config::AppConfig, Vec<Reader>)> {
     let path = args.config.clone().or_else(config::default_config_path);
     let cfg = match &path {
         Some(path) => {
-            if !args.dry_run {
+            if enforce {
                 config::check_trusted(path).map_err(invalid)?;
             }
             println!("[Configuration] using {}", path.display());
@@ -290,11 +398,62 @@ fn load_config(args: &Args) -> io::Result<config::AppConfig> {
         }
     };
     config::validate(&cfg).map_err(|e| invalid(format!("Config error: {e}")))?;
-    Ok(cfg)
+
+    let filters_dir = path
+        .as_deref()
+        .and_then(Path::parent)
+        .map_or_else(|| PathBuf::from("/etc/vortexwall"), Path::to_path_buf)
+        .join("filters.d");
+    let readers = cfg
+        .watch
+        .iter()
+        .map(|watch| match watch.filter.as_str() {
+            config::SSHD => Ok(Reader::Sshd),
+            name => filter::find(name, &filters_dir, enforce).map(Reader::Filter),
+        })
+        .collect::<Result<_, String>>()
+        .map_err(invalid)?;
+    Ok((cfg, readers))
+}
+
+/// How to understand one watched log.
+enum Reader {
+    Sshd,
+    Filter(Filter),
+}
+
+fn check(args: &Args) -> io::Result<()> {
+    let (cfg, readers) = load_config(args, false)?;
+    for (watch, reader) in cfg.watch.iter().zip(&readers) {
+        let what = match reader {
+            Reader::Sshd => "sshd: failed SSH logins",
+            Reader::Filter(filter) => &filter.description,
+        };
+        println!("[check] {}: {what}", watch.source());
+    }
+    for name in &cfg.blocklists {
+        let one = std::slice::from_ref(name);
+        let count = blocklist::read(one, &blocklist::default_dir(), SystemTime::now()).len();
+        println!("[check] blocklist {name}: {count} entries downloaded");
+    }
+    println!("[check] all good");
+    Ok(())
+}
+
+fn update_blocklists(args: &Args) -> io::Result<()> {
+    let (cfg, _) = load_config(args, false)?;
+    if cfg.blocklists.is_empty() {
+        println!("[blocklists] none chosen in the config, nothing to download");
+        return Ok(());
+    }
+    match blocklist::update(&cfg.blocklists, &blocklist::default_dir()) {
+        0 => Ok(()),
+        failed => Err(io::Error::other(format!("{failed} download(s) failed"))),
+    }
 }
 
 async fn run_daemon(args: Args) -> io::Result<()> {
-    let cfg = load_config(&args)?;
+    let (cfg, readers) = load_config(&args, !args.dry_run)?;
     println!(
         "[Configuration] threshold={} window={}s ban={}s growth={:?} allowlist={} dry_run={} watching={:?}",
         cfg.threshold,
@@ -303,7 +462,7 @@ async fn run_daemon(args: Args) -> io::Result<()> {
         cfg.ban_growth,
         cfg.allowlist.len(),
         args.dry_run,
-        cfg.watch.iter().map(|w| &w.service).collect::<Vec<_>>()
+        cfg.watch.iter().map(|w| w.source()).collect::<Vec<_>>()
     );
 
     if args.dry_run {
@@ -317,14 +476,17 @@ async fn run_daemon(args: Args) -> io::Result<()> {
     let mut engine = Engine::new(cfg.clone(), load_state(&state_path, args.dry_run));
 
     // Start tailing before reading the past, so no login falls in between.
-    let (tx, mut rx) = mpsc::channel::<String>(256);
-    for w in &cfg.watch {
-        tokio::spawn(watch_service(w.service.clone(), tx.clone()));
+    let (tx, mut rx) = mpsc::channel::<Line>(256);
+    for (index, watch) in cfg.watch.iter().enumerate() {
+        tokio::spawn(follow(index, watch.clone(), tx.clone()));
     }
     drop(tx); // the loop below exits if all watchers die AND drop their senders
     learn_past_logins(&mut engine, &cfg).await;
 
-    let mut bans = bans::ActiveBans::default();
+    let mut firewall = Firewall::default();
+    if args.dry_run && !cfg.blocklists.is_empty() {
+        println!("[DRY-RUN] blocklists are chosen but not applied");
+    }
     let mut upkeep = tokio::time::interval(UPKEEP_INTERVAL);
     let mut saved = engine.state().clone();
     let mut save = |state: &State| {
@@ -338,7 +500,7 @@ async fn run_daemon(args: Args) -> io::Result<()> {
     };
 
     loop {
-        let line = tokio::select! {
+        let (index, line) = tokio::select! {
             line = rx.recv() => match line {
                 Some(line) => line,
                 None => break,
@@ -346,7 +508,9 @@ async fn run_daemon(args: Args) -> io::Result<()> {
             _ = upkeep.tick() => {
                 engine.prune(unix_now());
                 if !args.dry_run {
-                    if let Err(e) = check_table(&mut bans) {
+                    let checked = check_table(&mut firewall)
+                        .and_then(|()| refresh_lists(&mut firewall, &cfg, &engine));
+                    if let Err(e) = checked {
                         eprintln!("[ERROR] nftables check failed: {e}");
                     }
                 }
@@ -356,7 +520,13 @@ async fn run_daemon(args: Args) -> io::Result<()> {
         };
 
         let now = unix_now();
-        match engine.handle(&line, now) {
+        let action = match &readers[index] {
+            Reader::Sshd => engine.handle(&line, now),
+            Reader::Filter(filter) => filter
+                .parse(&line)
+                .and_then(|ip| engine.failed_login(ip, &line, now)),
+        };
+        match action {
             None => {}
             Some(Action::Protected(ip)) => println!(
                 "[protected] {ip} had an auth failure but is loopback/private — never a ban candidate"
@@ -379,7 +549,7 @@ async fn run_daemon(args: Args) -> io::Result<()> {
                     engine.confirm(&decision, now);
                     continue;
                 }
-                match ban(decision.net, decision.secs, &mut bans) {
+                match ban(decision.net, decision.secs, &mut firewall) {
                     Ok(()) => {
                         println!(
                             "[BANNED] {} for {length} (threshold {} reached)",
@@ -406,6 +576,21 @@ async fn main() -> ExitCode {
             Ok(code) => ExitCode::from(code as u8),
             Err(e) => {
                 eprintln!("[admin] error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if args.check || args.update_blocklists {
+        let done = if args.check {
+            check(&args)
+        } else {
+            update_blocklists(&args)
+        };
+        return match done {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[error] {e}");
                 ExitCode::FAILURE
             }
         };
@@ -568,5 +753,20 @@ mod tests {
         assert_eq!(pick_unit(false, false, false), "vortexwall");
         // Dry-run started by hand while enforcement is only enabled for boot.
         assert_eq!(pick_unit(true, false, true), "vortexwall");
+    }
+
+    #[test]
+    fn a_journal_entry_stays_one_line() {
+        let read = |json: &str| journal_message(json.as_bytes());
+        assert_eq!(read(r#"{"MESSAGE":"hi"}"#).as_deref(), Some("hi"));
+        // A line break in a username must not start a new log line.
+        assert_eq!(read(r#"{"MESSAGE":"a\nb"}"#).as_deref(), Some("a?b"));
+        // journalctl writes text that isn't clean UTF-8 as a list of bytes.
+        assert_eq!(
+            read(r#"{"MESSAGE":[104,105,10,255]}"#).as_deref(),
+            Some("hi?\u{fffd}")
+        );
+        assert_eq!(read(r#"{"OTHER":"x"}"#), None);
+        assert_eq!(read("not json"), None);
     }
 }

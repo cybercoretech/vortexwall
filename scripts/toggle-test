@@ -41,10 +41,10 @@ before() {
 
 name="try"
 run try 5
-expect "systemd-run --quiet --collect --unit=vortexwall-trial --on-active=5m /usr/local/sbin/vortexwall-toggle off"
+expect "systemd-run --quiet --collect --unit=vortexwall-trial --on-active=5m --timer-property=AccuracySec=1s /usr/local/sbin/vortexwall-toggle off"
 expect "systemctl start vortexwall-enforce.service"
 # The way back must exist before anything can lock you out.
-before "systemd-run --quiet --collect --unit=vortexwall-trial --on-active=5m /usr/local/sbin/vortexwall-toggle off" "systemctl start vortexwall-enforce.service"
+before "systemd-run --quiet --collect --unit=vortexwall-trial --on-active=5m --timer-property=AccuracySec=1s /usr/local/sbin/vortexwall-toggle off" "systemctl start vortexwall-enforce.service"
 # Not enabled: a reboot during the trial also ends it.
 reject "enable --now vortexwall-enforce.service"
 echo "ok: $name"

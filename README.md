@@ -32,7 +32,9 @@ gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercor
 
 ## 🚀 What it does
 
-- Tails `journalctl -f -u <service>` for auth-failure patterns (v1: `sshd` only)
+- Watches failed logins on `sshd`, nginx, Postfix, Dovecot and Vaultwarden, from the systemd journal or a log file
+- **Your own filters** — plain text with placeholders, no regex. A filter that a made-up username could fool is refused
+- **Shared blocklists** (optional) — drop addresses others already caught. Download-only: nothing is ever sent
 - Sliding-window per-IP failure tracking — N failed logins within a window. sshd logs several lines per bad login; it still counts once
 - **Forgery-resistant parsing** — usernames and disconnect messages are text the attacker chose, so every log line is matched whole and only the address sshd wrote itself is used
 - **Self-repairing** — if a firewall reload wipes the table, it is rebuilt within a minute with the remaining bans
@@ -73,9 +75,14 @@ ipv6_prefix = 64               # IPv6 block size that counts as one attacker
 max_tracked = 10000            # most addresses remembered at once
 max_bans_per_minute = 120      # brake on new bans
 
+blocklists = []                # see "Shared blocklists"
+
 [[watch]]
 service = "sshd"               # "ssh" on Debian and Ubuntu
 ```
+
+After a change, `vortexwall --check` tells you whether the config and every
+filter in it are sound.
 
 Misspelled settings and bad addresses stop the service with an error. For real
 bans the file must belong to root and be writable only by root.
@@ -83,6 +90,103 @@ bans the file must belong to root and be writable only by root.
 **About the lockout guard:** an attacker who shares an address with someone who
 logs in here (same office, same VPN) is spared too. Set `trust_login_days = 0`
 if that matters more to you than locking yourself out.
+
+## 🔎 Watching more than SSH
+
+Add one `[[watch]]` per log, with either a systemd `service` or a `file`:
+
+```toml
+[[watch]]
+service = "sshd"
+
+[[watch]]
+file = "/var/log/nginx/access.log"
+filter = "nginx"
+```
+
+| Filter | Watch | Catches |
+|---|---|---|
+| `sshd` (default) | `service = "sshd"` | Failed SSH logins |
+| `nginx` | `file`: the access log, default format | Failed HTTP basic auth |
+| `postfix` | `service = "postfix"` (Debian: `"postfix@-"`) | Failed SMTP logins |
+| `dovecot` | `service = "dovecot"` | Failed IMAP, POP3 and ManageSieve logins |
+| `vaultwarden` | `file`: Vaultwarden's `LOG_FILE` | Failed logins, admin tokens and 2FA codes |
+
+Failures on all watched logs add up per address.
+
+**Before you add one:**
+- **Behind a proxy or CDN,** the log may show the proxy's address instead of
+  the visitor's, and VortexWall would ban the proxy. Set up real client
+  addresses first (nginx: `set_real_ip_from`), and put the proxy in `allowlist`.
+- **Vaultwarden believes the `X-Real-IP` header**, which anyone can send. Put
+  it behind a proxy that sets that header, or set `IP_HEADER=none`.
+  Otherwise a stranger can get any address banned.
+- **The service must be allowed to read the file.** Run
+  `sudo systemctl edit vortexwall vortexwall-enforce` and add the group that
+  owns the log, for example:
+  ```ini
+  [Service]
+  SupplementaryGroups=adm
+  ```
+
+### Your own filters
+
+Create `/etc/vortexwall/filters.d/myapp.toml`, owned by root, and use
+`filter = "myapp"`:
+
+```toml
+description = "My app: failed logins"
+
+# The whole line, as text. Symbols have no special meaning.
+match = ['login failed for "<TEXT>" from <IP>']
+
+# Optional: lines that look like a failed login but aren't one.
+ignore = ['login failed for "" from <IP>']
+
+# At least one real line per match, with the address to find in it...
+[[example]]
+line = 'login failed for "bob" from 203.0.113.9'
+ip = "203.0.113.9"
+
+# ...and lines that must not count: leave out the ip.
+[[example]]
+line = 'login ok for "bob" from 203.0.113.9'
+```
+
+| Placeholder | Stands for |
+|---|---|
+| `<IP>` | The address to ban. Exactly one per line |
+| `<NUM>` | Digits |
+| `<TOKEN>` | One word the program itself writes: letters, digits and `. _ : / + = -` |
+| `<TEXT>` | Anything. **Use it for whatever a visitor can choose**, like a username |
+
+When a filter is loaded, VortexWall plays the attacker: it takes your example
+lines and hides fake addresses in every placeholder. If one gets through, the
+filter is refused and you see the line that fooled it. One thing it can't
+check is whether your program writes line breaks from a username into a log
+file as they are. If it does, a visitor can forge whole lines, so don't watch
+that file.
+
+## 🌐 Shared blocklists
+
+```toml
+blocklists = ["blocklist-de-ssh", "spamhaus-drop"]
+```
+
+| Name | What it is |
+|---|---|
+| `blocklist-de-ssh` | Addresses reported for SSH attacks in the last days, from [blocklist.de](https://www.blocklist.de) |
+| `spamhaus-drop` | Networks taken over or run by criminals, from the [Spamhaus DROP list](https://www.spamhaus.org/blocklists/do-not-route-or-peer/) |
+
+```bash
+sudo systemctl enable --now vortexwall-blocklists.timer   # once a day
+sudo systemctl start vortexwall-blocklists.service        # and now
+```
+
+Listed addresses are dropped entirely while VortexWall enforces. Your allowlist
+and anyone who logged in over SSH in the last 30 days always win over a list,
+private ranges on a list are ignored, and a list that hasn't been refreshed for
+7 days is no longer used. Needs `curl`.
 
 ## ▶️ Running
 
@@ -102,6 +206,8 @@ vortexwall                        # real enforcement — needs CAP_NET_ADMIN (or
 | `--bans` | List currently-banned IPs (needs root) |
 | `--unban <ip>` | Lift the ban covering this address immediately |
 | `--why <ip>` | Show the log lines behind an address's latest ban (needs root) |
+| `--check` | Check the config and every filter in it, and exit |
+| `--update-blocklists` | Download the chosen blocklists and exit (the timer does this) |
 | `--teardown` | **Remove the entire table** — every rule, every ban, gone |
 | `--admin --start/--stop/--restart/--status` | Wraps `systemctl` for whichever mode is in use, dry-run or enforcing |
 
@@ -118,7 +224,7 @@ binary must not be writable by your user:
 ```bash
 sudo install -m 755 target/release/vortexwall /usr/local/bin/vortexwall
 sudo install -m 755 scripts/vortexwall-toggle /usr/local/sbin/vortexwall-toggle
-sudo install -m 644 systemd/vortexwall.service systemd/vortexwall-enforce.service /etc/systemd/system/
+sudo install -m 644 systemd/*.service systemd/*.timer /etc/systemd/system/
 sudo install -D -m 644 config.example.toml /etc/vortexwall/config.toml
 sudo systemctl daemon-reload
 sudo systemctl enable --now vortexwall.service      # dry-run, starts at boot
@@ -161,9 +267,9 @@ Since this is explicitly a learning project ahead of setting up `fail2ban`
 for real:
 
 ```bash
-sudo systemctl disable --now vortexwall vortexwall-enforce
+sudo systemctl disable --now vortexwall vortexwall-enforce vortexwall-blocklists.timer
 sudo vortexwall --teardown          # removes every rule + ban immediately
-sudo rm /etc/systemd/system/vortexwall.service /etc/systemd/system/vortexwall-enforce.service /usr/local/sbin/vortexwall-toggle
+sudo rm /etc/systemd/system/vortexwall.service /etc/systemd/system/vortexwall-enforce.service /etc/systemd/system/vortexwall-blocklists.service /etc/systemd/system/vortexwall-blocklists.timer /usr/local/sbin/vortexwall-toggle
 sudo systemctl daemon-reload
 ```
 
@@ -179,7 +285,8 @@ either way — it's all in the one table `--teardown` deletes.
 - [x] `--dry-run` for zero-risk validation
 - [x] CIDR ranges in `allowlist`
 - [x] Longer bans for repeat offenders, lockout guard, trial mode, signed releases
-- [ ] Watch additional services beyond `sshd` (schema already supports it — `[[watch]]` is an array)
+- [x] More services than `sshd`, your own filters, shared blocklists
+- [ ] Terminal interface
 - [x] Persistent ban history across restarts (in-progress failure counts are still forgotten)
 - [ ] Restore active bans after a reboot
 

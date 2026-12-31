@@ -1,0 +1,33 @@
+[Unit]
+Description=VortexWall — download the shared blocklists chosen in the config
+Documentation=https://github.com/cybercoretech/vortexwall
+Wants=network-online.target
+After=network-online.target
+
+# This service can reach the internet but has no power over the firewall. The
+# daemon is the other way round. It only writes files; the daemon checks them
+# and picks them up within a minute.
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=vortexwall
+CacheDirectory=vortexwall
+ExecStart=/usr/local/bin/vortexwall --update-blocklists
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryDenyWriteExecute=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictNamespaces=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+SystemCallArchitectures=native

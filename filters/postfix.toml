@@ -1,0 +1,27 @@
+description = "Postfix: failed mail logins (SMTP AUTH)"
+
+match = ['warning: <TOKEN>[<IP>]: SASL <TOKEN> authentication failed: <TEXT>']
+
+# The mail server's own login service being down looks like a wrong password.
+ignore = [
+  'warning: <TOKEN>[<IP>]: SASL <TOKEN> authentication failed: Connection lost to authentication server<TEXT>',
+  'warning: <TOKEN>[<IP>]: SASL <TOKEN> authentication failed: Invalid authentication mechanism<TEXT>',
+  'warning: <TOKEN>[<IP>]: SASL <TOKEN> authentication failed: <TEXT>, sasl_username=(unavailable)',
+]
+
+[[example]]
+line = 'warning: unknown[203.0.113.9]: SASL LOGIN authentication failed: (reason unavailable), sasl_username=alice'
+ip = "203.0.113.9"
+
+[[example]]
+line = 'warning: mail.example.com[2001:db8::9]: SASL PLAIN authentication failed: UGFzc3dvcmQ6'
+ip = "2001:db8::9"
+
+[[example]]
+line = 'warning: unknown[203.0.113.9]: SASL PLAIN authentication failed: Connection lost to authentication server, sasl_username=(unavailable)'
+
+[[example]]
+line = 'warning: unknown[203.0.113.9]: SASL PLAIN authentication failed: (reason unavailable), sasl_username=(unavailable)'
+
+[[example]]
+line = 'disconnect from unknown[203.0.113.9] ehlo=1 auth=0/1 commands=1/2'

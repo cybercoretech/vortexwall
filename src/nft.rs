@@ -28,10 +28,20 @@ pub fn setup() -> io::Result<()> {
 add table {table}
 add set {table} blackhole {{ type ipv4_addr; flags timeout; }}
 add set {table} {SET6} {{ type ipv6_addr; flags interval, timeout; }}
+add set {table} allowed4 {{ type ipv4_addr; flags interval; auto-merge; }}
+add set {table} allowed6 {{ type ipv6_addr; flags interval; auto-merge; }}
+add set {table} blocklist4 {{ type ipv4_addr; flags interval; auto-merge; }}
+add set {table} blocklist6 {{ type ipv6_addr; flags interval; auto-merge; }}
+flush set {table} blocklist4
+flush set {table} blocklist6
 add chain {table} drop_blackholed {{ type filter hook prerouting priority -300; policy accept; }}
 flush chain {table} drop_blackholed
 add rule {table} drop_blackholed ip saddr @blackhole drop
 add rule {table} drop_blackholed ip6 saddr @{SET6} drop
+add rule {table} drop_blackholed ip saddr @allowed4 accept
+add rule {table} drop_blackholed ip6 saddr @allowed6 accept
+add rule {table} drop_blackholed ip saddr @blocklist4 drop
+add rule {table} drop_blackholed ip6 saddr @blocklist6 drop
 "#,
         table = TABLE
     ))?;
@@ -81,6 +91,29 @@ pub fn ban(net: Net, secs: u64) -> io::Result<()> {
         return Err(first);
     }
     run_script(&(delete_elements(&inside) + &add))
+}
+
+/// Replace what the shared blocklists block, and what they may never block.
+/// All in one step, so there is no moment without either.
+pub fn set_blocklists(blocked: &[Net], allowed: &[Net]) -> io::Result<()> {
+    let mut script = String::new();
+    for (name, nets) in [("allowed", allowed), ("blocklist", blocked)] {
+        for (family, v4) in [("4", true), ("6", false)] {
+            let members: Vec<String> = nets
+                .iter()
+                .filter(|net| net.is_ipv4() == v4)
+                .map(Net::to_string)
+                .collect();
+            script.push_str(&format!("flush set {TABLE} {name}{family}\n"));
+            if !members.is_empty() {
+                script.push_str(&format!(
+                    "add element {TABLE} {name}{family} {{ {} }}\n",
+                    members.join(", ")
+                ));
+            }
+        }
+    }
+    run_script(&script)
 }
 
 fn delete_elements(nets: &[Net]) -> String {
@@ -180,12 +213,16 @@ fn run_script(script: &str) -> io::Result<()> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()?;
-    child.stdin.take().unwrap().write_all(script.as_bytes())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(script.as_bytes())?;
+    }
     let output = child.wait_with_output()?;
     if output.status.success() {
         Ok(())
     } else {
-        Err(nft_error(script, &output))
+        // A script can hold thousands of addresses; its start says enough.
+        let start: String = script.trim().chars().take(200).collect();
+        Err(nft_error(&start, &output))
     }
 }
 

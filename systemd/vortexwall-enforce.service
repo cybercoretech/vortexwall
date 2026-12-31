@@ -10,6 +10,10 @@ Type=simple
 # A throwaway system user that exists only while the service runs, so there
 # is no account to create and nothing to edit per machine.
 DynamicUser=yes
+# The same name in all vortexwall units, so they can share the directories.
+User=vortexwall
+# Downloaded blocklists: /var/cache/vortexwall.
+CacheDirectory=vortexwall
 # Ban history and known logins: /var/lib/vortexwall, readable by root only.
 StateDirectory=vortexwall
 StateDirectoryMode=0700
