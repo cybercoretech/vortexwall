@@ -19,17 +19,19 @@ replacement for a real firewall (`ufw` handles that baseline); this is the
 curl -fsSL https://raw.githubusercontent.com/cybercoretech/vortexwall/main/install.sh | sh
 ```
 
-Downloads the latest release for your platform (Linux or macOS, x86_64
-or aarch64), verifies its SHA-256 checksum, and installs `vortexwall`
+Downloads the latest release for your platform (Linux, x86_64 or
+aarch64), verifies its SHA-256 checksum, and installs `vortexwall`
 to `~/.local/bin`. Or build from source with `cargo build --release`.
 
 ## 🚀 What it does
 
 - Tails `journalctl -f -u <service>` for auth-failure patterns (v1: `sshd` only)
-- Sliding-window per-IP failure tracking — N failures within a window, not just a raw count
+- Sliding-window per-IP failure tracking — N failed logins within a window. sshd logs several lines per bad login; it still counts once
+- **Forgery-resistant parsing** — usernames and disconnect messages are text the attacker chose, so every log line is matched whole and only the address sshd wrote itself is used
+- **Self-repairing** — if a firewall reload wipes the table, it is rebuilt within a minute with the remaining bans
 - Bans via a dedicated `inet vortexwall` nftables table — separate from `ufw`'s own tables, no conflict
 - Bans **auto-expire** via nftables' native set timeouts — no cleanup thread, no orphaned rules if the daemon dies
-- **Loopback and every private range (RFC1918 + link-local + IPv6 ULA) are hardcoded-unbannable**, regardless of config — can't be overridden, can't accidentally lock out a LAN you're on
+- **Loopback and every private range (RFC1918 + link-local + IPv6 ULA + 100.64.0.0/10, which Tailscale uses) are hardcoded-unbannable**, regardless of config — can't be overridden, can't accidentally lock out a LAN you're on
 - `--dry-run`: full detection pipeline, zero nftables writes, zero root required — the way to validate real-traffic behavior with no risk
 
 ## 🧩 Why a separate nftables table, not `ufw` rules
@@ -43,7 +45,9 @@ dropped before it's even connection-tracked.
 
 ## ⚙️ Configuration
 
-`~/.config/vortexwall/config.toml`:
+`/etc/vortexwall/config.toml` (what the service reads), or
+`~/.config/vortexwall/config.toml` when you run it by hand and the first one
+doesn't exist. Without either, the defaults below apply:
 
 ```toml
 threshold = 5        # failures within window_secs before a ban
@@ -71,16 +75,16 @@ vortexwall                        # real enforcement — needs CAP_NET_ADMIN (or
 | `--dry-run` | Run the daemon, log what *would* be banned, never touch nftables |
 | `--setup` | Create the nftables table/set/chain and exit (idempotent) |
 | `--test-ban <ip>` | Ban one IP immediately, bypassing log detection — refuses loopback/private ranges. For testing the mechanism against a safe address (RFC 5737 documentation ranges: `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) |
-| `--bans` | List currently-banned IPs |
+| `--bans` | List currently-banned IPs (needs root) |
 | `--unban <ip>` | Remove one ban immediately |
 | `--teardown` | **Remove the entire table** — every rule, every ban, gone |
-| `--admin --start/--stop/--restart/--status` | Wraps `systemctl`, same pattern as WraithFlow |
+| `--admin --start/--stop/--restart/--status` | Wraps `systemctl` for whichever mode is in use, dry-run or enforcing |
 
 ### As a service
 
 ```bash
-systemctl status vortexwall
-journalctl -u vortexwall -f
+vortexwall --admin --status
+journalctl -u vortexwall -u vortexwall-enforce -f
 ```
 
 Install as root-owned files. The service holds `CAP_NET_ADMIN`, so its
@@ -90,9 +94,15 @@ binary must not be writable by your user:
 sudo install -m 755 target/release/vortexwall /usr/local/bin/vortexwall
 sudo install -m 755 scripts/vortexwall-toggle /usr/local/sbin/vortexwall-toggle
 sudo install -m 644 systemd/vortexwall.service systemd/vortexwall-enforce.service /etc/systemd/system/
+sudo install -D -m 644 config.example.toml /etc/vortexwall/config.toml
 sudo systemctl daemon-reload
 sudo systemctl enable --now vortexwall.service      # dry-run, starts at boot
 ```
+
+The service runs as a throwaway system user and can't read home folders.
+**Upgrading from 0.1.0:** move your `~/.config/vortexwall/config.toml` to
+`/etc/vortexwall/config.toml`, owned by root, or your settings and allowlist
+won't be used.
 
 Ships **starting in `--dry-run`**: watch it against real traffic for a
 while before enabling real bans. Then switch with the toggle:
@@ -118,14 +128,15 @@ Since this is explicitly a learning project ahead of setting up `fail2ban`
 for real:
 
 ```bash
-sudo vortexwall --teardown          # removes every rule + ban immediately
 sudo systemctl disable --now vortexwall vortexwall-enforce
+sudo vortexwall --teardown          # removes every rule + ban immediately
 sudo rm /etc/systemd/system/vortexwall.service /etc/systemd/system/vortexwall-enforce.service /usr/local/sbin/vortexwall-toggle
 sudo systemctl daemon-reload
 ```
 
-`--teardown` alone is enough to make it inert (no rules left in nftables);
-the rest fully removes the service. No manual nftables cleanup needed
+Stop the service first: while it is enforcing, it rebuilds a missing table
+within a minute. After those two commands nothing is left in nftables; the
+rest fully removes the service. No manual nftables cleanup needed
 either way — it's all in the one table `--teardown` deletes.
 
 ## 🗺 Roadmap / known limitations

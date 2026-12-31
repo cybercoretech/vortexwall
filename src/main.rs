@@ -1,3 +1,4 @@
+mod bans;
 mod config;
 mod detector;
 mod nft;
@@ -17,8 +18,8 @@ use tokio::sync::mpsc;
     about = "Watches auth logs and actively blackholes offending IPs via nftables"
 )]
 struct Args {
-    /// Path to config.toml. Defaults to $XDG_CONFIG_HOME/vortexwall/config.toml,
-    /// then ~/.config/vortexwall/config.toml, then ./config.toml.
+    /// Path to config.toml. Defaults to /etc/vortexwall/config.toml, then
+    /// $XDG_CONFIG_HOME/vortexwall/config.toml (usually ~/.config).
     #[arg(short, long)]
     config: Option<std::path::PathBuf>,
 
@@ -47,7 +48,7 @@ struct Args {
     #[arg(long, value_name = "IP")]
     unban: Option<String>,
     /// Remove the entire vortexwall nftables table — every rule, every
-    /// ban, gone — and exit. This is the "kill it" command.
+    /// ban, gone — and exit. Stop the service first, or it rebuilds the table.
     #[arg(long)]
     teardown: bool,
 
@@ -85,6 +86,32 @@ fn resolve_admin_action(
     }
 }
 
+/// Dry-run and enforcement are separate units (see `vortexwall-toggle`), so
+/// `--admin` has to act on whichever one is in use: the running one, or with
+/// both stopped, the one that would come up at boot.
+fn pick_unit(dry_run_active: bool, enforce_active: bool, enforce_enabled: bool) -> &'static str {
+    if enforce_active || (enforce_enabled && !dry_run_active) {
+        "vortexwall-enforce"
+    } else {
+        "vortexwall"
+    }
+}
+
+fn unit_is(state: &str, unit: &str) -> bool {
+    std::process::Command::new("systemctl")
+        .args([state, "--quiet", unit])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn current_unit() -> &'static str {
+    pick_unit(
+        unit_is("is-active", "vortexwall"),
+        unit_is("is-active", "vortexwall-enforce"),
+        unit_is("is-enabled", "vortexwall-enforce"),
+    )
+}
+
 fn run_admin(args: &Args) -> std::io::Result<i32> {
     let action = match resolve_admin_action(args.start, args.stop, args.restart, args.status) {
         Ok(action) => action,
@@ -103,20 +130,21 @@ fn run_admin(args: &Args) -> std::io::Result<i32> {
         c.args(["systemctl", action]);
         c
     };
-    cmd.arg("vortexwall");
+    let unit = current_unit();
+    cmd.arg(unit);
 
     use std::io::Write;
     let prefix = if action == "status" { "" } else { "sudo " };
-    println!("[admin] running: {}systemctl {} vortexwall", prefix, action);
+    println!("[admin] running: {}systemctl {} {}", prefix, action, unit);
     std::io::stdout().flush()?;
     let status = cmd.status()?;
     Ok(status.code().unwrap_or(1))
 }
 
-/// Tails one systemd unit's journal, sending each detected offender IP
+/// Tails one systemd unit's journal, sending each auth failure
 /// down `tx`. Runs until the journalctl process itself exits (which
 /// shouldn't happen under `-f` short of the process being killed).
-async fn watch_service(service: String, tx: mpsc::Sender<IpAddr>) {
+async fn watch_service(service: String, tx: mpsc::Sender<detector::AuthEvent>) {
     loop {
         println!("[watch] tailing journal for {service}");
         let child = TokioCommand::new("journalctl")
@@ -137,8 +165,8 @@ async fn watch_service(service: String, tx: mpsc::Sender<IpAddr>) {
         let mut lines = BufReader::new(stdout).lines();
 
         while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(ip) = detector::extract_offender(&line) {
-                let _ = tx.send(ip).await;
+            if let Some(event) = detector::parse(&line) {
+                let _ = tx.send(event).await;
             }
         }
 
@@ -147,9 +175,41 @@ async fn watch_service(service: String, tx: mpsc::Sender<IpAddr>) {
     }
 }
 
+/// How often to drop stale tracking state and check the table is still there.
+const UPKEEP_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Rebuild the table, with every unexpired ban, if something removed it.
+fn check_table(bans: &mut bans::ActiveBans) -> std::io::Result<()> {
+    if nft::is_ready()? {
+        bans.keep_only(&nft::list_banned()?);
+        return Ok(());
+    }
+    let restore = bans.remaining(Instant::now());
+    eprintln!(
+        "[nftables] table was removed by something else — rebuilding it with {} ban(s)",
+        restore.len()
+    );
+    nft::setup()?;
+    for (ip, left) in restore {
+        nft::ban(ip, left)?;
+    }
+    Ok(())
+}
+
+/// Ban an address and remember it. If nftables refuses, the table may just
+/// have been wiped, so check it and try once more before giving up.
+fn ban(ip: IpAddr, duration: Duration, bans: &mut bans::ActiveBans) -> std::io::Result<()> {
+    if nft::ban(ip, duration).is_err() {
+        check_table(bans)?;
+        nft::ban(ip, duration)?;
+    }
+    bans.add(ip, Instant::now() + duration);
+    Ok(())
+}
+
 async fn run_daemon(args: Args) -> std::io::Result<()> {
     let config_path = args.config.or_else(config::default_config_path).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "No config found (checked --config, $XDG_CONFIG_HOME/vortexwall, ~/.config/vortexwall, ./config.toml) — using built-in defaults")
+        std::io::Error::new(std::io::ErrorKind::NotFound, "No config found (checked --config, /etc/vortexwall, $XDG_CONFIG_HOME/vortexwall, ~/.config/vortexwall) — using built-in defaults")
     });
 
     let cfg = match config_path {
@@ -201,7 +261,7 @@ async fn run_daemon(args: Args) -> std::io::Result<()> {
         eprintln!("[Configuration] warning: some allowlist entries didn't parse as plain IPs (CIDR ranges aren't supported yet) and were ignored");
     }
 
-    let (tx, mut rx) = mpsc::channel::<IpAddr>(256);
+    let (tx, mut rx) = mpsc::channel::<detector::AuthEvent>(256);
     for w in &cfg.watch {
         tokio::spawn(watch_service(w.service.clone(), tx.clone()));
     }
@@ -211,7 +271,27 @@ async fn run_daemon(args: Args) -> std::io::Result<()> {
         detector::FailureTracker::new(Duration::from_secs(cfg.window_secs), cfg.threshold);
     let ban_duration = Duration::from_secs(cfg.ban_secs);
 
-    while let Some(ip) = rx.recv().await {
+    let mut bans = bans::ActiveBans::default();
+    let mut upkeep = tokio::time::interval(UPKEEP_INTERVAL);
+
+    loop {
+        let event = tokio::select! {
+            event = rx.recv() => match event {
+                Some(event) => event,
+                None => break,
+            },
+            _ = upkeep.tick() => {
+                tracker.prune(Instant::now());
+                if !args.dry_run {
+                    if let Err(e) = check_table(&mut bans) {
+                        eprintln!("[ERROR] nftables check failed: {e}");
+                    }
+                }
+                continue;
+            }
+        };
+        let ip = event.ip;
+
         if detector::is_never_bannable(&ip) {
             // Doesn't even enter the tracker — a private/loopback address
             // failing auth repeatedly is noise (or you, fat-fingering a
@@ -223,14 +303,14 @@ async fn run_daemon(args: Args) -> std::io::Result<()> {
             continue;
         }
 
-        if tracker.record(ip, Instant::now()) {
+        if tracker.record(&event, Instant::now()) {
             if args.dry_run {
                 println!(
                     "[DRY-RUN] would ban {ip} for {}s (threshold {} reached)",
                     cfg.ban_secs, cfg.threshold
                 );
             } else {
-                match nft::ban(ip, ban_duration) {
+                match ban(ip, ban_duration, &mut bans) {
                     Ok(()) => println!(
                         "[BANNED] {ip} for {}s (threshold {} reached)",
                         cfg.ban_secs, cfg.threshold
@@ -263,6 +343,9 @@ async fn main() -> ExitCode {
         return match nft::teardown() {
             Ok(()) => {
                 println!("[teardown] inet vortexwall table removed — every rule and ban is gone");
+                if unit_is("is-active", "vortexwall-enforce") {
+                    println!("[teardown] vortexwall-enforce is still running and will rebuild the table within a minute — stop that service first");
+                }
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -379,5 +462,17 @@ mod tests {
     fn resolve_admin_action_rejects_no_flags_and_multiple_flags() {
         assert!(resolve_admin_action(false, false, false, false).is_err());
         assert!(resolve_admin_action(true, true, false, false).is_err());
+    }
+
+    #[test]
+    fn admin_acts_on_the_unit_that_is_really_in_use() {
+        // (dry-run active, enforce active, enforce enabled)
+        assert_eq!(pick_unit(false, true, true), "vortexwall-enforce");
+        assert_eq!(pick_unit(true, false, false), "vortexwall");
+        // Both stopped: come back in the mode last chosen with the toggle.
+        assert_eq!(pick_unit(false, false, true), "vortexwall-enforce");
+        assert_eq!(pick_unit(false, false, false), "vortexwall");
+        // Dry-run started by hand while enforcement is only enabled for boot.
+        assert_eq!(pick_unit(true, false, true), "vortexwall");
     }
 }

@@ -10,6 +10,7 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 const TABLE: &str = "inet vortexwall";
+const NOT_FOUND: &str = "No such file or directory";
 
 /// Idempotent — safe to call on every startup. `add` (not `create`)
 /// throughout, which nft treats as a no-op if the thing already exists.
@@ -35,11 +36,11 @@ add rule {table} drop_blackholed ip6 saddr @blackhole6 drop
 /// Removes the entire table — every rule, every currently-banned IP, gone.
 /// Not an error if it doesn't exist (nothing to tear down).
 pub fn teardown() -> io::Result<()> {
-    let output = Command::new("nft")
+    let output = nft()
         .args(["delete", "table"])
         .args(TABLE.split_whitespace())
         .output()?;
-    if output.status.success() || stderr_of(&output).contains("No such file or directory") {
+    if output.status.success() || stderr_of(&output).contains(NOT_FOUND) {
         Ok(())
     } else {
         Err(nft_error("delete table", &output))
@@ -71,33 +72,76 @@ pub fn unban(ip: IpAddr) -> io::Result<()> {
 }
 
 /// Every currently-banned IP, parsed from `nft`'s plain-text set listing.
-/// Good enough for a status display — not parsed as structured JSON since
-/// nothing safety-relevant depends on this being bulletproof.
+/// A missing table means nothing is banned; any other failure (most often:
+/// not root) is an error, so "couldn't look" never reads as "no bans".
 pub fn list_banned() -> io::Result<Vec<IpAddr>> {
     let mut ips = Vec::new();
     for set in ["blackhole", "blackhole6"] {
-        let output = Command::new("nft")
+        let output = nft()
             .args(["list", "set"])
             .args(TABLE.split_whitespace())
             .arg(set)
             .output()?;
-        if !output.status.success() {
-            continue; // table/set not set up yet — treat as empty, not an error
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        for token in text.split(|c: char| c == ',' || c == '{' || c == '}' || c.is_whitespace()) {
-            if let Ok(ip) = token.parse::<IpAddr>() {
-                ips.push(ip);
-            }
-        }
+        ips.extend(parse_set_listing(
+            output.status.success(),
+            &String::from_utf8_lossy(&output.stdout),
+            &stderr_of(&output),
+        )?);
     }
     Ok(ips)
+}
+
+fn parse_set_listing(ok: bool, stdout: &str, stderr: &str) -> io::Result<Vec<IpAddr>> {
+    if !ok {
+        return if stderr.contains(NOT_FOUND) {
+            Ok(Vec::new())
+        } else {
+            Err(io::Error::other(format!(
+                "nft could not list bans: {}",
+                stderr.trim()
+            )))
+        };
+    }
+    Ok(stdout
+        .split(|c: char| c == ',' || c == '{' || c == '}' || c.is_whitespace())
+        .filter_map(|token| token.parse().ok())
+        .collect())
+}
+
+/// Whether the drop rules are still loaded. Another tool can remove them at
+/// any time (`nft flush ruleset`), which would otherwise go unnoticed.
+pub fn is_ready() -> io::Result<bool> {
+    let output = nft()
+        .args(["list", "chain"])
+        .args(TABLE.split_whitespace())
+        .arg("drop_blackholed")
+        .output()?;
+    if output.status.success() {
+        Ok(rules_present(&String::from_utf8_lossy(&output.stdout)))
+    } else if stderr_of(&output).contains(NOT_FOUND) {
+        Ok(false)
+    } else {
+        Err(nft_error("list chain", &output))
+    }
+}
+
+fn rules_present(listing: &str) -> bool {
+    ["ip saddr @blackhole drop", "ip6 saddr @blackhole6 drop"]
+        .iter()
+        .all(|rule| listing.lines().any(|line| line.trim() == *rule))
+}
+
+/// `nft`, with its messages pinned to English: `NOT_FOUND` is matched on.
+fn nft() -> Command {
+    let mut cmd = Command::new("nft");
+    cmd.env("LC_ALL", "C");
+    cmd
 }
 
 /// Runs an nft script via `nft -f -`, fed over stdin.
 fn run_script(script: &str) -> io::Result<()> {
     use std::io::Write;
-    let mut child = Command::new("nft")
+    let mut child = nft()
         .args(["-f", "-"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -130,5 +174,41 @@ mod tests {
         let v6: IpAddr = "2001:db8::1".parse().unwrap();
         assert_eq!(set_name(&v4), "blackhole");
         assert_eq!(set_name(&v6), "blackhole6");
+    }
+
+    #[test]
+    fn listing_bans_reports_a_permission_error() {
+        let err = parse_set_listing(
+            false,
+            "",
+            "Error: Could not process rule: Operation not permitted\n",
+        );
+        assert!(err.is_err(), "no permission must never look like no bans");
+    }
+
+    #[test]
+    fn listing_bans_treats_a_missing_table_as_empty() {
+        let stderr = "Error: No such file or directory\nlist set inet vortexwall blackhole\n";
+        assert!(parse_set_listing(false, "", stderr).unwrap().is_empty());
+    }
+
+    #[test]
+    fn listing_bans_reads_both_families() {
+        let stdout = "table inet vortexwall {\n\tset blackhole {\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t\telements = { 198.51.100.7 timeout 1h expires 59m2s, 2001:db8::1 timeout 1h expires 3s }\n\t}\n}\n";
+        let want: Vec<IpAddr> = vec![
+            "198.51.100.7".parse().unwrap(),
+            "2001:db8::1".parse().unwrap(),
+        ];
+        assert_eq!(parse_set_listing(true, stdout, "").unwrap(), want);
+    }
+
+    #[test]
+    fn rules_present_needs_both_drop_rules() {
+        let full = "chain drop_blackholed {\n\ttype filter hook prerouting priority raw; policy accept;\n\tip saddr @blackhole drop\n\tip6 saddr @blackhole6 drop\n}";
+        assert!(rules_present(full));
+        assert!(!rules_present(
+            &full.replace("\tip saddr @blackhole drop\n", "")
+        ));
+        assert!(!rules_present(""));
     }
 }
