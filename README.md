@@ -23,12 +23,24 @@ Downloads the latest release for your platform (Linux, x86_64 or
 aarch64), verifies its SHA-256 checksum, and installs `vortexwall`
 to `~/.local/bin`. Or build from source with `cargo build --release`.
 
+From 0.2.0 on, releases are signed. To check that a download was really built
+by this repository's release workflow, with the [GitHub CLI](https://cli.github.com):
+
+```bash
+gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercoretech/vortexwall
+```
+
 ## 🚀 What it does
 
 - Tails `journalctl -f -u <service>` for auth-failure patterns (v1: `sshd` only)
 - Sliding-window per-IP failure tracking — N failed logins within a window. sshd logs several lines per bad login; it still counts once
 - **Forgery-resistant parsing** — usernames and disconnect messages are text the attacker chose, so every log line is matched whole and only the address sshd wrote itself is used
 - **Self-repairing** — if a firewall reload wipes the table, it is rebuilt within a minute with the remaining bans
+- **Repeat offenders stay out longer** — 1 hour, then 4 hours, 1 day and 7 days, starting over after 30 quiet days
+- **Lockout guard** — an address that logged in successfully in the last 30 days is not banned automatically
+- **IPv6 attackers can't hop** — failures are counted and banned per /64 block, not per address
+- **Tells you why** — `--why <ip>` shows the log lines behind a ban
+- **Trial mode** — enforcement that switches itself off unless you confirm you can still get in
 - Bans via a dedicated `inet vortexwall` nftables table — separate from `ufw`'s own tables, no conflict
 - Bans **auto-expire** via nftables' native set timeouts — no cleanup thread, no orphaned rules if the daemon dies
 - **Loopback and every private range (RFC1918 + link-local + IPv6 ULA + 100.64.0.0/10, which Tailscale uses) are hardcoded-unbannable**, regardless of config — can't be overridden, can't accidentally lock out a LAN you're on
@@ -50,15 +62,27 @@ dropped before it's even connection-tracked.
 doesn't exist. Without either, the defaults below apply:
 
 ```toml
-threshold = 5        # failures within window_secs before a ban
-window_secs = 600    # sliding window
-ban_secs = 3600      # ban duration — nftables auto-expires it
-allowlist = []        # exact IPs to never ban (no CIDR yet), on top of the
-                      # hardcoded loopback/private exclusion
+threshold = 5                  # failures within window_secs before a ban
+window_secs = 600              # sliding window
+ban_secs = 3600                # first ban — nftables auto-expires it
+ban_growth = [1, 4, 24, 168]   # ban_secs times this for the 1st, 2nd, ... ban
+ban_reset_days = 30            # quiet days before an address starts over
+allowlist = []                 # IPs and ranges to never ban
+trust_login_days = 30          # lockout guard; 0 turns it off
+ipv6_prefix = 64               # IPv6 block size that counts as one attacker
+max_tracked = 10000            # most addresses remembered at once
+max_bans_per_minute = 120      # brake on new bans
 
 [[watch]]
-service = "sshd"
+service = "sshd"               # "ssh" on Debian and Ubuntu
 ```
+
+Misspelled settings and bad addresses stop the service with an error. For real
+bans the file must belong to root and be writable only by root.
+
+**About the lockout guard:** an attacker who shares an address with someone who
+logs in here (same office, same VPN) is spared too. Set `trust_login_days = 0`
+if that matters more to you than locking yourself out.
 
 ## ▶️ Running
 
@@ -76,7 +100,8 @@ vortexwall                        # real enforcement — needs CAP_NET_ADMIN (or
 | `--setup` | Create the nftables table/set/chain and exit (idempotent) |
 | `--test-ban <ip>` | Ban one IP immediately, bypassing log detection — refuses loopback/private ranges. For testing the mechanism against a safe address (RFC 5737 documentation ranges: `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) |
 | `--bans` | List currently-banned IPs (needs root) |
-| `--unban <ip>` | Remove one ban immediately |
+| `--unban <ip>` | Lift the ban covering this address immediately |
+| `--why <ip>` | Show the log lines behind an address's latest ban (needs root) |
 | `--teardown` | **Remove the entire table** — every rule, every ban, gone |
 | `--admin --start/--stop/--restart/--status` | Wraps `systemctl` for whichever mode is in use, dry-run or enforcing |
 
@@ -105,11 +130,19 @@ The service runs as a throwaway system user and can't read home folders.
 won't be used.
 
 Ships **starting in `--dry-run`**: watch it against real traffic for a
-while before enabling real bans. Then switch with the toggle:
+while before enabling real bans. Then try it:
+
+```bash
+sudo vortexwall-toggle try      # real bans for 10 minutes, then back to dry-run
+# open a new SSH session; if you got in:
+sudo vortexwall-toggle keep
+```
+
+Do nothing and it goes back to dry-run with every ban lifted. Or switch directly:
 
 ```bash
 sudo vortexwall-toggle on       # stop dry-run, start vortexwall-enforce.service (real bans)
-sudo vortexwall-toggle off      # back to dry-run
+sudo vortexwall-toggle off      # back to dry-run, lifting every ban
 sudo vortexwall-toggle status
 ```
 
@@ -144,9 +177,11 @@ either way — it's all in the one table `--teardown` deletes.
 - [x] sshd log watching, sliding-window bans, nftables blackhole with auto-expiry
 - [x] Hardcoded loopback/private-range protection (not configurable, by design)
 - [x] `--dry-run` for zero-risk validation
-- [ ] CIDR ranges in `allowlist` (currently exact IPs only)
+- [x] CIDR ranges in `allowlist`
+- [x] Longer bans for repeat offenders, lockout guard, trial mode, signed releases
 - [ ] Watch additional services beyond `sshd` (schema already supports it — `[[watch]]` is an array)
-- [ ] Persistent ban history across restarts (currently in-memory only — a restart forgets in-progress failure counts, though active *bans* survive since they live in nftables, not the daemon's memory)
+- [x] Persistent ban history across restarts (in-progress failure counts are still forgotten)
+- [ ] Restore active bans after a reboot
 
 ## 📄 License
 

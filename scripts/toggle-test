@@ -1,0 +1,79 @@
+#!/bin/bash
+# Checks what vortexwall-toggle asks systemd to do, using stand-ins that only
+# write down how they were called. Changes nothing on the machine.
+set -euo pipefail
+
+here=$(dirname "$(realpath "$0")")
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+
+for tool in systemctl systemd-run vortexwall; do
+    printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\n' "$tool" "$work" >"$work/$tool"
+done
+# `is-enabled --quiet vortexwall-enforce` answers from $work/enforcing.
+printf 'case "$1" in is-enabled) [ -f "%s/enforcing" ];; esac\n' "$work" >>"$work/systemctl"
+chmod +x "$work"/{systemctl,systemd-run,vortexwall}
+sed "s#/usr/local/bin/vortexwall#$work/vortexwall#g" "$here/vortexwall-toggle" >"$work/toggle"
+
+run() {
+    : >"$work/calls"
+    PATH="$work:$PATH" bash "$work/toggle" "$@" >"$work/out" 2>&1
+}
+expect() {
+    grep -qxF -- "$1" "$work/calls" || {
+        echo "FAIL ($name): expected call: $1" >&2
+        cat "$work/calls" >&2
+        exit 1
+    }
+}
+reject() {
+    ! grep -qF -- "$1" "$work/calls" || {
+        echo "FAIL ($name): unexpected call: $1" >&2
+        exit 1
+    }
+}
+before() {
+    [[ $(grep -nxF -- "$1" "$work/calls" | cut -d: -f1) -lt $(grep -nxF -- "$2" "$work/calls" | cut -d: -f1) ]] || {
+        echo "FAIL ($name): '$1' must come before '$2'" >&2
+        exit 1
+    }
+}
+
+name="try"
+run try 5
+expect "systemd-run --quiet --collect --unit=vortexwall-trial --on-active=5m /usr/local/sbin/vortexwall-toggle off"
+expect "systemctl start vortexwall-enforce.service"
+# The way back must exist before anything can lock you out.
+before "systemd-run --quiet --collect --unit=vortexwall-trial --on-active=5m /usr/local/sbin/vortexwall-toggle off" "systemctl start vortexwall-enforce.service"
+# Not enabled: a reboot during the trial also ends it.
+reject "enable --now vortexwall-enforce.service"
+echo "ok: $name"
+
+name="try with bad minutes"
+for bad in 0 -1 abc 5m 9999; do
+    run try "$bad" && { echo "FAIL ($name): accepted $bad" >&2; exit 1; }
+    reject "start"
+done
+echo "ok: $name"
+
+name="keep"
+run keep
+expect "systemctl stop vortexwall-trial.timer"
+expect "systemctl enable --now vortexwall-enforce.service"
+echo "ok: $name"
+
+name="off"
+run off
+expect "systemctl stop vortexwall-trial.timer"
+expect "vortexwall --teardown"
+before "systemctl disable --now vortexwall-enforce.service" "vortexwall --teardown"
+expect "systemctl enable --now vortexwall.service"
+echo "ok: $name"
+
+name="try while already enforcing"
+touch "$work/enforcing"
+run try && { echo "FAIL ($name): should refuse" >&2; exit 1; }
+reject "systemd-run"
+echo "ok: $name"
+
+echo "all toggle tests passed"

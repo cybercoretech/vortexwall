@@ -1,0 +1,130 @@
+#!/bin/bash
+# Tests real nftables bans and dropped packets, in a network namespace of its
+# own so the machine's firewall is never touched:
+#
+#   cargo build && unshare -rn scripts/firewall-test target/debug/vortexwall
+set -euo pipefail
+
+bin=$(realpath "${1:?usage: unshare -rn scripts/firewall-test <vortexwall binary>}")
+
+if [[ $(readlink /proc/self/ns/net) == "$(readlink /proc/1/ns/net 2>/dev/null || echo unknown)" ]] ||
+    [[ $(ip -o link | wc -l) -ne 1 ]]; then
+    echo "refusing: not in a fresh network namespace (run it through unshare)" >&2
+    exit 2
+fi
+
+work=$(mktemp -d)
+daemon=
+trap '[[ -n $daemon ]] && kill "$daemon" 2>/dev/null; rm -r "$work"' EXIT
+
+fail() {
+    echo "FAIL: $1" >&2
+    [[ -f $work/log ]] && cat "$work/log" >&2
+    exit 1
+}
+pass() { echo "ok: $1"; }
+bans() { "$bin" --bans; }
+# Wait up to 5 seconds for a line in the daemon's log.
+logged() {
+    for _ in {1..50}; do
+        grep -qF -- "$1" "$work/log" && return 0
+        sleep 0.1
+    done
+    fail "daemon never logged: $1"
+}
+
+ip link set lo up
+ip addr add 192.0.2.1/32 dev lo
+ip addr add 192.0.2.2/32 dev lo
+reaches() { ping -c1 -W1 -I 192.0.2.1 192.0.2.2 >/dev/null 2>&1; }
+
+"$bin" --setup >/dev/null
+reaches || fail "ping should work before the ban"
+"$bin" --test-ban 192.0.2.1 >/dev/null
+reaches && fail "a banned address still got through"
+"$bin" --unban 192.0.2.1 >/dev/null
+reaches || fail "unban didn't restore access"
+pass "a ban drops packets and an unban restores them"
+
+"$bin" --test-ban 192.168.1.1 >/dev/null 2>&1 && fail "banned a private address"
+pass "private addresses are refused"
+
+"$bin" --teardown >/dev/null
+nft -f - <<'E'
+add table inet vortexwall
+add set inet vortexwall blackhole6 { type ipv6_addr; flags timeout; }
+E
+"$bin" --setup >/dev/null || fail "setup failed over a 0.1 table"
+nft list table inet vortexwall | grep -q 'set blackhole6 ' && fail "old set left behind"
+pass "upgrades a 0.1 table"
+
+# The daemon, fed by a stand-in for journalctl that plays back a file.
+mkdir "$work/bin" "$work/state"
+cat >"$work/bin/journalctl" <<E
+#!/bin/sh
+case " \$* " in
+*" --grep "*) echo "\$(date +%s).000000 host sshd-session[1]: Accepted password for alice from 198.51.100.50 port 1 ssh2" ;;
+*) exec tail -n +1 -f "$work/journal" ;;
+esac
+E
+chmod +x "$work/bin/journalctl"
+: >"$work/journal"
+echo 'threshold = 3' >"$work/config.toml"
+chmod 644 "$work/config.toml"
+
+start() {
+    PATH="$work/bin:$PATH" STATE_DIRECTORY="$work/state" \
+        "$bin" --config "$work/config.toml" >"$work/log" 2>&1 &
+    daemon=$!
+    logged "[guard] 1 address(es)"
+}
+fail_logins() {
+    for port in 1 2 3; do
+        echo "Failed password for root from $1 port $port ssh2" >>"$work/journal"
+    done
+}
+
+start
+printf 'broken \377\376 text\n' >>"$work/journal"
+"$bin" --test-ban 2001:db8:1:2::5 >/dev/null
+fail_logins 2001:db8:1:2::9
+logged "[BANNED] 2001:db8:1:2::/64 for 1h"
+[[ $(bans) == "2001:db8:1:2::/64" ]] || fail "expected only the /64, got: $(bans)"
+pass "a /64 ban replaces a smaller one inside it"
+
+fail_logins 198.51.100.50
+logged "[spared] 198.51.100.50"
+pass "an address that logged in before is spared"
+
+nft flush ruleset
+fail_logins 203.0.113.9
+logged "[BANNED] 203.0.113.9 for 1h"
+[[ $(bans | sort | tr '\n' ' ') == "2001:db8:1:2::/64 203.0.113.9 " ]] ||
+    fail "wiped table not rebuilt, got: $(bans)"
+pass "a wiped table is rebuilt with its bans"
+
+STATE_DIRECTORY="$work/state" "$bin" --why 203.0.113.9 | grep -q 'Failed password for root from 203.0.113.9' ||
+    fail "--why doesn't show the log lines"
+pass "--why shows the log lines"
+
+"$bin" --unban 2001:db8:1:2::1234 | grep -q '2001:db8:1:2::/64 removed' || fail "unban missed the /64"
+pass "unbanning one address lifts the block it is in"
+
+kill "$daemon"
+wait "$daemon" 2>/dev/null || true
+"$bin" --unban 203.0.113.9 >/dev/null
+: >"$work/journal"
+start
+fail_logins 203.0.113.9
+logged "[BANNED] 203.0.113.9 for 4h"
+pass "a repeat offender is banned longer, even after a restart"
+
+kill "$daemon"
+wait "$daemon" 2>/dev/null || true
+daemon=
+chmod 666 "$work/config.toml"
+"$bin" --config "$work/config.toml" >"$work/log" 2>&1 && fail "used a config anyone can edit"
+grep -q "can be changed by users other than root" "$work/log" || fail "no reason given"
+pass "refuses a config other users can edit"
+
+echo "all firewall tests passed"

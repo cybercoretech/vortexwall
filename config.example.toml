@@ -1,10 +1,29 @@
 # VortexWall settings. Every line is optional; these are the defaults.
-# The service reads /etc/vortexwall/config.toml.
+# The service reads /etc/vortexwall/config.toml, which must belong to root.
+# A misspelled setting or a bad address stops the service with an error
+# instead of being ignored.
 
 threshold = 5       # failed logins within window_secs before a ban
 window_secs = 600   # how far back failures are counted
-ban_secs = 3600     # how long a ban lasts
-allowlist = []      # exact IPs to never ban, e.g. ["198.51.100.7"]
+
+# How long bans last. Repeat offenders stay out longer: ban_secs is
+# multiplied by the next number each time, so 1 hour, 4 hours, 1 day, 7 days.
+ban_secs = 3600
+ban_growth = [1, 4, 24, 168]
+ban_reset_days = 30   # quiet days after a ban before starting over
+
+# Never banned, on top of private ranges: addresses or ranges,
+# e.g. ["198.51.100.7", "203.0.113.0/24", "2001:db8::/48"]
+allowlist = []
+
+# Lockout guard: an address that logged in successfully within this many days
+# is not banned automatically. 0 turns it off. An attacker sharing that
+# address (same office, same VPN) is spared too.
+trust_login_days = 30
+
+ipv6_prefix = 64            # IPv6 is counted and banned per block this size
+max_tracked = 10000         # most addresses remembered at once
+max_bans_per_minute = 120   # brake, in case something goes badly wrong
 
 [[watch]]
-service = "sshd"    # systemd unit whose journal is watched
+service = "sshd"    # systemd unit whose journal is watched ("ssh" on Debian/Ubuntu)

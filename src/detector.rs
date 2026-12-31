@@ -4,11 +4,11 @@
 //! shell-outs and journal tailing live in their own modules so this stays
 //! trivially unit-testable.
 
+use crate::net::Net;
 use regex::Regex;
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
 
 /// What one sshd line says about the connection it belongs to. A single bad
 /// login logs several lines, so the tracker needs to tell them apart.
@@ -83,6 +83,18 @@ pub fn parse(line: &str) -> Option<AuthEvent> {
     })
 }
 
+/// The source address of a successful login. The username can't hold spaces
+/// here, which pins the address to the first "from": sshd only accepts real
+/// accounts, but the certificate ID later in the line is still free text.
+pub fn parse_login(line: &str) -> Option<IpAddr> {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    let re = PATTERN.get_or_init(|| {
+        Regex::new(r"^Accepted \S+ for \S+ from ([0-9a-fA-F:.]+) port \d+ ssh2(?:: .*)?$")
+            .expect("hardcoded regex must compile")
+    });
+    re.captures(line)?[1].parse().ok()
+}
+
 /// True for loopback and every RFC1918/RFC4193 private range. These can
 /// never be banned, full stop, regardless of what's in the config —
 /// they're the ranges every LAN this box has ever been on (home, a
@@ -120,55 +132,68 @@ fn is_shared_address_space(v4: &std::net::Ipv4Addr) -> bool {
 
 /// How far one connection has been counted.
 struct Connection {
-    last_seen: Instant,
+    last_seen: u64,
     /// Its one count so far came from a `Notice`, so the attempt that notice
     /// announced must not be counted a second time.
     notice_only: bool,
 }
 
+/// How many log lines to keep per address, and how much of each.
+const EVIDENCE_LINES: usize = 10;
+const EVIDENCE_CHARS: usize = 300;
+
 #[derive(Default)]
 struct Offender {
-    failures: VecDeque<Instant>,
-    /// Open connections, by source port.
-    connections: HashMap<u16, Connection>,
+    failures: VecDeque<u64>,
+    connections: HashMap<(IpAddr, u16), Connection>,
+    evidence: VecDeque<String>,
 }
 
 impl Offender {
-    fn prune(&mut self, now: Instant, window: Duration) {
-        self.failures
-            .retain(|t| now.saturating_duration_since(*t) <= window);
+    fn prune(&mut self, now: u64, window: u64) {
+        self.failures.retain(|t| now.saturating_sub(*t) <= window);
         self.connections
-            .retain(|_, c| now.saturating_duration_since(c.last_seen) <= window);
+            .retain(|_, c| now.saturating_sub(c.last_seen) <= window);
     }
 }
 
-/// Sliding-window per-IP failure tracker. `record()` returns `true` the
-/// moment an IP crosses the threshold — the caller bans on that edge, not
-/// on every subsequent failure from an already-banned IP.
+/// Sliding-window failure tracker, per address block. Times are in seconds.
 pub struct FailureTracker {
-    window: Duration,
+    window: u64,
     threshold: usize,
-    history: HashMap<IpAddr, Offender>,
+    max_tracked: usize,
+    history: HashMap<Net, Offender>,
 }
 
 impl FailureTracker {
-    pub fn new(window: Duration, threshold: usize) -> Self {
+    pub fn new(window: u64, threshold: usize, max_tracked: usize) -> Self {
         Self {
             window,
             threshold,
+            max_tracked,
             history: HashMap::new(),
         }
     }
 
-    /// Record one failure line at `now`. Returns `true` exactly once per
-    /// ban-worthy streak — the transition from "under threshold" to "at or
-    /// over threshold" within the window. A connection counts once, plus
-    /// once for every credential it tries after the first.
-    pub fn record(&mut self, event: &AuthEvent, now: Instant) -> bool {
-        let offender = self.history.entry(event.ip).or_default();
+    /// Record one failure line at `now`. Returns the log lines behind it
+    /// exactly once per ban-worthy streak — the transition from "under
+    /// threshold" to "at or over threshold" within the window. A connection
+    /// counts once, plus once for every credential it tries after the first.
+    pub fn record(
+        &mut self,
+        block: Net,
+        event: &AuthEvent,
+        line: &str,
+        now: u64,
+    ) -> Option<Vec<String>> {
+        if self.history.len() >= self.max_tracked && !self.history.contains_key(&block) {
+            self.drop_stalest();
+        }
+        let offender = self.history.entry(block).or_default();
         offender.prune(now, self.window);
 
-        let counts = match offender.connections.get_mut(&event.port) {
+        let connection = (event.ip, event.port);
+        let counts = match offender.connections.get_mut(&connection) {
             None => true,
             Some(c) => {
                 c.last_seen = now;
@@ -177,33 +202,53 @@ impl FailureTracker {
         };
         if event.kind == Kind::Closed {
             // The port may come back as a new connection, which must count.
-            offender.connections.remove(&event.port);
+            offender.connections.remove(&connection);
         } else {
             offender
                 .connections
-                .entry(event.port)
+                .entry(connection)
                 .or_insert(Connection {
                     last_seen: now,
                     notice_only: event.kind == Kind::Notice,
                 });
         }
 
+        if offender.evidence.len() == EVIDENCE_LINES {
+            offender.evidence.pop_front();
+        }
+        offender
+            .evidence
+            .push_back(line.chars().take(EVIDENCE_CHARS).collect());
+
         if counts {
             offender.failures.push_back(now);
         }
-        counts && offender.failures.len() == self.threshold
+        (counts && offender.failures.len() == self.threshold)
+            .then(|| offender.evidence.iter().cloned().collect())
     }
 
-    /// Drop tracking state for an IP — call this once it's actually been
-    /// banned, so a stale count doesn't linger after the ban itself
-    /// expires in nftables.
-    pub fn forget(&mut self, ip: &IpAddr) {
-        self.history.remove(ip);
+    /// Make room by dropping the address that has been quiet the longest, so
+    /// a flood of new addresses can't exhaust memory.
+    fn drop_stalest(&mut self) {
+        let stalest = self
+            .history
+            .iter()
+            .min_by_key(|(_, offender)| offender.failures.back().copied())
+            .map(|(block, _)| *block);
+        if let Some(block) = stalest {
+            self.history.remove(&block);
+        }
     }
 
-    /// Drop every IP with nothing left inside the window, so addresses that
-    /// failed once and never came back don't pile up in memory.
-    pub fn prune(&mut self, now: Instant) {
+    /// Drop tracking state for a block — call this once it's been dealt with,
+    /// so a stale count doesn't linger after the ban itself expires.
+    pub fn forget(&mut self, block: &Net) {
+        self.history.remove(block);
+    }
+
+    /// Drop every block with nothing left inside the window, so addresses
+    /// that failed once and never came back don't pile up in memory.
+    pub fn prune(&mut self, now: u64) {
         let window = self.window;
         self.history.retain(|_, offender| {
             offender.prune(now, window);
@@ -224,14 +269,20 @@ mod tests {
         AuthEvent { ip, port, kind }
     }
 
+    fn record(tracker: &mut FailureTracker, event: &AuthEvent, now: u64) -> bool {
+        tracker
+            .record(Net::host(event.ip), event, "", now)
+            .is_some()
+    }
+
     /// Feed raw log lines through the parser into a tracker, returning how
     /// many times the threshold fired.
     fn feed(tracker: &mut FailureTracker, lines: &[&str]) -> usize {
-        let now = Instant::now();
+        let now = 1_000_000;
         lines
             .iter()
             .filter_map(|line| parse(line))
-            .filter(|event| tracker.record(event, now))
+            .filter(|event| record(tracker, event, now))
             .count()
     }
 
@@ -318,36 +369,36 @@ mod tests {
 
     #[test]
     fn tracker_fires_exactly_once_at_threshold() {
-        let mut tracker = FailureTracker::new(Duration::from_secs(600), 3);
+        let mut tracker = FailureTracker::new(600, 3, 100);
         let ip: IpAddr = "198.51.100.7".parse().unwrap();
-        let t0 = Instant::now();
-        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t0));
-        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t0));
-        assert!(tracker.record(&event(ip, 1000, Kind::Attempt), t0)); // 3rd failure crosses threshold=3
-        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t0)); // 4th: already over, no re-fire
+        let t0 = 1_000_000;
+        assert!(!record(&mut tracker, &event(ip, 1000, Kind::Attempt), t0));
+        assert!(!record(&mut tracker, &event(ip, 1000, Kind::Attempt), t0));
+        assert!(record(&mut tracker, &event(ip, 1000, Kind::Attempt), t0)); // 3rd failure crosses threshold=3
+        assert!(!record(&mut tracker, &event(ip, 1000, Kind::Attempt), t0)); // 4th: already over, no re-fire
     }
 
     #[test]
     fn tracker_prunes_outside_window() {
-        let mut tracker = FailureTracker::new(Duration::from_secs(10), 2);
+        let mut tracker = FailureTracker::new(10, 2, 100);
         let ip: IpAddr = "198.51.100.7".parse().unwrap();
-        let t0 = Instant::now();
-        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t0));
+        let t0 = 1_000_000;
+        assert!(!record(&mut tracker, &event(ip, 1000, Kind::Attempt), t0));
         // second failure long after the window closed — should NOT combine
         // with the first to cross the threshold
-        let t1 = t0 + Duration::from_secs(30);
-        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t1));
+        let t1 = t0 + 30;
+        assert!(!record(&mut tracker, &event(ip, 1000, Kind::Attempt), t1));
     }
 
     #[test]
     fn forget_resets_the_count() {
-        let mut tracker = FailureTracker::new(Duration::from_secs(600), 2);
+        let mut tracker = FailureTracker::new(600, 2, 100);
         let ip: IpAddr = "198.51.100.7".parse().unwrap();
-        let t0 = Instant::now();
-        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t0)); // 1st, under threshold=2
-        assert!(tracker.record(&event(ip, 1000, Kind::Attempt), t0)); // 2nd, crosses threshold=2
-        tracker.forget(&ip);
-        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t0)); // restarted from zero -> back to 1, under threshold
+        let t0 = 1_000_000;
+        assert!(!record(&mut tracker, &event(ip, 1000, Kind::Attempt), t0)); // 1st, under threshold=2
+        assert!(record(&mut tracker, &event(ip, 1000, Kind::Attempt), t0)); // 2nd, crosses threshold=2
+        tracker.forget(&Net::host(ip));
+        assert!(!record(&mut tracker, &event(ip, 1000, Kind::Attempt), t0)); // restarted from zero -> back to 1, under threshold
     }
 
     // sshd logs the username and the disconnect reason exactly as the client
@@ -453,7 +504,7 @@ mod tests {
 
     #[test]
     fn one_bad_login_counts_once_however_many_lines_it_logs() {
-        let mut tracker = FailureTracker::new(Duration::from_secs(600), 2);
+        let mut tracker = FailureTracker::new(600, 2, 100);
         let login = [
             "Invalid user bob from 203.0.113.9 port 5000",
             "Failed none for invalid user bob from 203.0.113.9 port 5000 ssh2",
@@ -472,7 +523,7 @@ mod tests {
 
     #[test]
     fn every_password_guess_on_one_connection_counts() {
-        let mut tracker = FailureTracker::new(Duration::from_secs(600), 3);
+        let mut tracker = FailureTracker::new(600, 3, 100);
         let guess = "Failed password for root from 203.0.113.9 port 5000 ssh2";
         assert_eq!(feed(&mut tracker, &[guess, guess]), 0);
         assert_eq!(feed(&mut tracker, &[guess]), 1);
@@ -480,7 +531,7 @@ mod tests {
 
     #[test]
     fn reusing_a_source_port_does_not_hide_new_connections() {
-        let mut tracker = FailureTracker::new(Duration::from_secs(600), 3);
+        let mut tracker = FailureTracker::new(600, 3, 100);
         let probe = "Connection closed by authenticating user root 203.0.113.9 port 5000 [preauth]";
         assert_eq!(feed(&mut tracker, &[probe, probe]), 0);
         assert_eq!(feed(&mut tracker, &[probe]), 1);
@@ -488,14 +539,19 @@ mod tests {
 
     #[test]
     fn prune_forgets_addresses_that_went_quiet() {
-        let mut tracker = FailureTracker::new(Duration::from_secs(10), 5);
-        let t0 = Instant::now();
-        tracker.record(&event(REAL.parse().unwrap(), 1, Kind::Attempt), t0);
-        tracker.record(
-            &event(FORGED.parse().unwrap(), 1, Kind::Attempt),
-            t0 + Duration::from_secs(9),
+        let mut tracker = FailureTracker::new(10, 5, 100);
+        let t0 = 1_000_000;
+        record(
+            &mut tracker,
+            &event(REAL.parse().unwrap(), 1, Kind::Attempt),
+            t0,
         );
-        tracker.prune(t0 + Duration::from_secs(15));
+        record(
+            &mut tracker,
+            &event(FORGED.parse().unwrap(), 1, Kind::Attempt),
+            t0 + 9,
+        );
+        tracker.prune(t0 + 15);
         assert_eq!(tracker.history.len(), 1);
     }
 }

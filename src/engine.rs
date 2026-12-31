@@ -1,0 +1,172 @@
+//! The decisions: which log lines lead to which bans. No I/O and no clock —
+//! the caller passes the time in — so every rule here is plainly testable.
+
+use crate::config::AppConfig;
+use crate::detector::{self, FailureTracker};
+use crate::net::Net;
+use crate::state::{Record, State};
+use std::collections::VecDeque;
+use std::net::IpAddr;
+
+const DAY: u64 = 86_400;
+
+#[derive(Debug)]
+pub struct Ban {
+    pub net: Net,
+    pub secs: u64,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum Action {
+    /// Ban it, then report back with `Engine::confirm`.
+    Ban(Ban),
+    /// Crossed the threshold, but someone logged in from there recently.
+    Spared(Net),
+    /// Crossed the threshold, but too many bans happened this minute.
+    Throttled(Net),
+    /// A loopback or private address failed to log in.
+    Protected(IpAddr),
+}
+
+pub struct Engine {
+    cfg: AppConfig,
+    tracker: FailureTracker,
+    state: State,
+    recent_bans: VecDeque<u64>,
+}
+
+impl Engine {
+    pub fn new(cfg: AppConfig, state: State) -> Self {
+        Self {
+            tracker: FailureTracker::new(cfg.window_secs, cfg.threshold, cfg.max_tracked),
+            cfg,
+            state,
+            recent_bans: VecDeque::new(),
+        }
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    fn block(&self, ip: IpAddr) -> Net {
+        Net::block(ip, self.cfg.ipv6_prefix)
+    }
+
+    /// Take in one sshd log line.
+    pub fn handle(&mut self, line: &str, now: u64) -> Option<Action> {
+        if let Some(ip) = detector::parse_login(line) {
+            self.trust(ip, now);
+            return None;
+        }
+        let event = detector::parse(line)?;
+        if detector::is_never_bannable(&event.ip) {
+            return Some(Action::Protected(event.ip));
+        }
+        if self.cfg.allowlist.iter().any(|net| net.contains(&event.ip)) {
+            return None;
+        }
+
+        let block = self.block(event.ip);
+        let evidence = self.tracker.record(block, &event, line, now)?;
+        self.tracker.forget(&block);
+
+        if self.is_trusted(&block, now) {
+            return Some(Action::Spared(block));
+        }
+        while self.recent_bans.front().is_some_and(|t| t + 60 <= now) {
+            self.recent_bans.pop_front();
+        }
+        if self.recent_bans.len() >= self.cfg.max_bans_per_minute {
+            return Some(Action::Throttled(block));
+        }
+
+        // An allowlisted address in the same IPv6 block must stay reachable,
+        // so only the offender itself is banned then.
+        let net = if self.cfg.allowlist.iter().any(|net| net.overlaps(&block)) {
+            Net::host(event.ip)
+        } else {
+            block
+        };
+        Some(Action::Ban(Ban {
+            net,
+            secs: self.ban_length(&net, now),
+            evidence,
+        }))
+    }
+
+    /// How often this address has been banned, ignoring old history.
+    fn earlier_bans(&self, net: &Net, now: u64) -> u32 {
+        match self.state.offenders.get(net) {
+            Some(record) if record.until + self.cfg.ban_reset_days * DAY > now => record.times,
+            _ => 0,
+        }
+    }
+
+    fn ban_length(&self, net: &Net, now: u64) -> u64 {
+        let steps = &self.cfg.ban_growth;
+        let step = (self.earlier_bans(net, now) as usize).min(steps.len() - 1);
+        self.cfg.ban_secs * u64::from(steps[step])
+    }
+
+    /// A ban really happened: remember it, and why.
+    pub fn confirm(&mut self, ban: &Ban, now: u64) {
+        self.recent_bans.push_back(now);
+        let record = Record {
+            times: self.earlier_bans(&ban.net, now).saturating_add(1),
+            banned_at: now,
+            until: now + ban.secs,
+            evidence: ban.evidence.clone(),
+        };
+        self.state.offenders.insert(ban.net, record);
+    }
+
+    fn trust(&mut self, ip: IpAddr, when: u64) {
+        if self.cfg.trust_login_days > 0 {
+            let last = self.state.logins.entry(self.block(ip)).or_default();
+            *last = when.max(*last);
+        }
+    }
+
+    fn is_trusted(&self, block: &Net, now: u64) -> bool {
+        self.state
+            .logins
+            .get(block)
+            .is_some_and(|last| last + self.cfg.trust_login_days * DAY > now)
+    }
+
+    /// Learn from a login that happened before the daemon started, given as a
+    /// `journalctl -o short-unix` line.
+    pub fn learn_login(&mut self, line: &str) {
+        let login = line.split_once(": ").and_then(|(prefix, message)| {
+            let when = prefix.split(['.', ' ']).next()?.parse().ok()?;
+            Some((detector::parse_login(message)?, when))
+        });
+        if let Some((ip, when)) = login {
+            self.trust(ip, when);
+        }
+    }
+
+    /// Drop everything too old to matter, and keep the history bounded.
+    pub fn prune(&mut self, now: u64) {
+        self.tracker.prune(now);
+        let (reset, trust) = (
+            self.cfg.ban_reset_days * DAY,
+            self.cfg.trust_login_days * DAY,
+        );
+        self.state.offenders.retain(|_, r| r.until + reset > now);
+        self.state.logins.retain(|_, last| *last + trust > now);
+
+        let max = self.cfg.max_tracked;
+        if self.state.offenders.len() > max {
+            let mut ends: Vec<u64> = self.state.offenders.values().map(|r| r.until).collect();
+            ends.sort_unstable();
+            let cutoff = ends[ends.len() - max];
+            self.state.offenders.retain(|_, r| r.until >= cutoff);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

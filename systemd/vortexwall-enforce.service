@@ -10,6 +10,9 @@ Type=simple
 # A throwaway system user that exists only while the service runs, so there
 # is no account to create and nothing to edit per machine.
 DynamicUser=yes
+# Ban history and known logins: /var/lib/vortexwall, readable by root only.
+StateDirectory=vortexwall
+StateDirectoryMode=0700
 # Read access to the system journal (journalctl -f -u sshd) without
 # running as root -- the default ACL on /var/log/journal grants this
 # to the systemd-journal group, same as ghostport-firewall's own unit.

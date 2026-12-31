@@ -27,7 +27,15 @@ doesn't — read this before ever turning off `--dry-run`.
   (`[DRY-RUN] would ban ...`) with nothing touching the actual
   firewall state. The deployed unit starts in `--dry-run` by design;
   switching to real bans is a deliberate `vortexwall-toggle on`.
-- **Settings come from a trusted place.** The service reads
+- **Locking yourself out.** Addresses with a recent login are spared,
+  `vortexwall-toggle try` undoes itself, and `off` lifts every ban.
+- **Floods.** The number of tracked addresses and of new bans per minute
+  are both capped.
+- **The ban history is private.** `/var/lib/vortexwall/state.json` holds log
+  lines, and people do type passwords into username prompts, so only root
+  can read it.
+- **Settings come from a trusted place.** Real bans are refused if the
+  config can be changed by anyone but root. The service reads
   `/etc/vortexwall/config.toml`, runs as a throwaway user and can't see
   home folders. The current directory is never searched for a config.
 - **Config is validated before anything else happens.**
@@ -52,12 +60,13 @@ doesn't — read this before ever turning off `--dry-run`.
   uses for the identical caveat.
 - **The host it runs on.** Like every other daemon in this workspace,
   VortexWall assumes the machine it runs on isn't already compromised.
-- **CIDR ranges in `allowlist`.** Only plain IPs parse today — a CIDR
-  entry is silently ignored with a startup warning
-  (`some allowlist entries didn't parse as plain IPs`), not rejected
-  outright. Not a security gap in the sense of banning something that
-  shouldn't be banned, but worth knowing if you expect a CIDR range to
-  actually be protected.
+- **Someone attacking from an address you also log in from.** The lockout
+  guard spares any address with a successful login in the last 30 days.
+  Lower `trust_login_days`, or set it to 0, if you share an address with
+  people you don't trust.
+- **Slow or widely spread attacks.** Fewer than `threshold` failures per
+  window from each address stays under the limit. Use SSH keys and turn
+  password logins off; VortexWall is an extra layer, not a replacement.
 
 ## Supported deployment model
 
