@@ -1,12 +1,19 @@
 mod bans;
 mod config;
 mod detector;
+mod engine;
+mod net;
 mod nft;
+mod state;
 
 use clap::Parser;
+use engine::{Action, Engine};
+use net::Net;
+use state::State;
+use std::io;
 use std::net::IpAddr;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command as TokioCommand;
 use tokio::sync::mpsc;
@@ -44,6 +51,9 @@ struct Args {
     /// List currently banned IPs and exit.
     #[arg(long)]
     bans: bool,
+    /// Show why an address was banned: the log lines behind it (needs root).
+    #[arg(long, value_name = "IP")]
+    why: Option<IpAddr>,
     /// Remove one IP's ban immediately and exit.
     #[arg(long, value_name = "IP")]
     unban: Option<String>,
@@ -141,106 +151,157 @@ fn run_admin(args: &Args) -> std::io::Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
-/// Tails one systemd unit's journal, sending each auth failure
-/// down `tx`. Runs until the journalctl process itself exits (which
-/// shouldn't happen under `-f` short of the process being killed).
-async fn watch_service(service: String, tx: mpsc::Sender<detector::AuthEvent>) {
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Tails one systemd unit's journal, sending every line down `tx`. If
+/// journalctl exits (which shouldn't happen under `-f`), it is restarted from
+/// where it stopped, so nothing logged in between is missed.
+async fn watch_service(service: String, tx: mpsc::Sender<String>) {
+    let mut since = unix_now();
     loop {
         println!("[watch] tailing journal for {service}");
         let child = TokioCommand::new("journalctl")
-            .args(["-f", "-u", &service, "-o", "cat", "--since", "now"])
+            .args(["-f", "-u", &service, "-o", "cat", "--since"])
+            .arg(format!("@{since}"))
             .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
             .spawn();
 
-        let mut child = match child {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("[watch] failed to spawn journalctl for {service}: {e}");
-                tokio::time::sleep(Duration::from_secs(10)).await;
-                continue;
+        match child {
+            Ok(mut child) => {
+                if let Some(stdout) = child.stdout.take() {
+                    // Not `lines()`: that gives up at the first invalid UTF-8.
+                    let mut lines = BufReader::new(stdout).split(b'\n');
+                    while let Ok(Some(line)) = lines.next_segment().await {
+                        let _ = tx.send(String::from_utf8_lossy(&line).into_owned()).await;
+                    }
+                }
+                since = unix_now();
+                eprintln!("[watch] journalctl for {service} exited — restarting in 10s");
             }
-        };
-
-        let stdout = child.stdout.take().expect("journalctl stdout was piped");
-        let mut lines = BufReader::new(stdout).lines();
-
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(event) = detector::parse(&line) {
-                let _ = tx.send(event).await;
-            }
+            Err(e) => eprintln!("[watch] failed to spawn journalctl for {service}: {e}"),
         }
-
-        eprintln!("[watch] journalctl for {service} exited — restarting in 10s");
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
+}
+
+/// Teach the lockout guard about logins from before the daemon started.
+async fn learn_past_logins(engine: &mut Engine, cfg: &config::AppConfig) {
+    if cfg.trust_login_days == 0 {
+        return;
+    }
+    for watch in &cfg.watch {
+        let output = TokioCommand::new("journalctl")
+            .args(["-u", &watch.service, "-o", "short-unix", "-q", "--no-pager"])
+            .args(["--grep", "^Accepted ", "--since"])
+            .arg(format!("-{} days", cfg.trust_login_days))
+            .output()
+            .await;
+        match output {
+            Ok(output) => {
+                for line in String::from_utf8_lossy(&output.stdout).lines() {
+                    engine.learn_login(line);
+                }
+                // Finding nothing is also an exit code of 1, but a silent one.
+                if !output.status.success() && !output.stderr.is_empty() {
+                    eprintln!(
+                        "[guard] couldn't read past logins for {}: {}",
+                        watch.service,
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    );
+                }
+            }
+            Err(e) => eprintln!("[guard] couldn't read past logins: {e}"),
+        }
+    }
+    println!(
+        "[guard] {} address(es) logged in within {} days and won't be banned automatically",
+        engine.state().logins.len(),
+        cfg.trust_login_days
+    );
 }
 
 /// How often to drop stale tracking state and check the table is still there.
 const UPKEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Rebuild the table, with every unexpired ban, if something removed it.
-fn check_table(bans: &mut bans::ActiveBans) -> std::io::Result<()> {
+fn check_table(bans: &mut bans::ActiveBans) -> io::Result<()> {
     if nft::is_ready()? {
         bans.keep_only(&nft::list_banned()?);
         return Ok(());
     }
-    let restore = bans.remaining(Instant::now());
+    let restore = bans.remaining(unix_now());
     eprintln!(
         "[nftables] table was removed by something else — rebuilding it with {} ban(s)",
         restore.len()
     );
     nft::setup()?;
-    for (ip, left) in restore {
-        nft::ban(ip, left)?;
+    for (net, left) in restore {
+        nft::ban(net, left)?;
     }
     Ok(())
 }
 
-/// Ban an address and remember it. If nftables refuses, the table may just
-/// have been wiped, so check it and try once more before giving up.
-fn ban(ip: IpAddr, duration: Duration, bans: &mut bans::ActiveBans) -> std::io::Result<()> {
-    if nft::ban(ip, duration).is_err() {
+/// Ban a block and remember it. If nftables refuses, the table may just have
+/// been wiped, so check it and try once more before giving up.
+fn ban(net: Net, secs: u64, bans: &mut bans::ActiveBans) -> io::Result<()> {
+    if nft::ban(net, secs).is_err() {
         check_table(bans)?;
-        nft::ban(ip, duration)?;
+        nft::ban(net, secs)?;
     }
-    bans.add(ip, Instant::now() + duration);
+    bans.add(net, unix_now() + secs);
     Ok(())
 }
 
-async fn run_daemon(args: Args) -> std::io::Result<()> {
-    let config_path = args.config.or_else(config::default_config_path).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "No config found (checked --config, /etc/vortexwall, $XDG_CONFIG_HOME/vortexwall, ~/.config/vortexwall) — using built-in defaults")
-    });
+/// Load the saved history. Losing it only makes bans shorter, so a problem
+/// is reported and worked around rather than leaving the box unprotected.
+fn load_state(path: &std::path::Path, dry_run: bool) -> State {
+    State::load(path).unwrap_or_else(|e| {
+        eprintln!("[state] {e} — starting with an empty history");
+        let aside = path.with_extension("damaged");
+        if !dry_run && std::fs::rename(path, &aside).is_ok() {
+            eprintln!("[state] kept the old file as {}", aside.display());
+        }
+        State::default()
+    })
+}
 
-    let cfg = match config_path {
-        Ok(path) => config::load(&path)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?,
-        Err(_) => {
-            println!("[Configuration] No config file found — running with built-in defaults");
-            config::AppConfig {
-                threshold: 5,
-                window_secs: 600,
-                ban_secs: 3600,
-                allowlist: vec![],
-                watch: vec![config::WatchConfig {
-                    service: "sshd".to_string(),
-                }],
+fn invalid(e: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, e)
+}
+
+fn load_config(args: &Args) -> io::Result<config::AppConfig> {
+    let path = args.config.clone().or_else(config::default_config_path);
+    let cfg = match &path {
+        Some(path) => {
+            if !args.dry_run {
+                config::check_trusted(path).map_err(invalid)?;
             }
+            println!("[Configuration] using {}", path.display());
+            config::load(path).map_err(invalid)?
+        }
+        None => {
+            println!("[Configuration] no config file found — running with built-in defaults");
+            toml::from_str("").map_err(|e| invalid(e.to_string()))?
         }
     };
+    config::validate(&cfg).map_err(|e| invalid(format!("Config error: {e}")))?;
+    Ok(cfg)
+}
 
-    config::validate(&cfg).map_err(|e| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("Config error: {e}"),
-        )
-    })?;
-
+async fn run_daemon(args: Args) -> io::Result<()> {
+    let cfg = load_config(&args)?;
     println!(
-        "[Configuration] threshold={} window={}s ban_duration={}s dry_run={} watching={:?}",
+        "[Configuration] threshold={} window={}s ban={}s growth={:?} allowlist={} dry_run={} watching={:?}",
         cfg.threshold,
         cfg.window_secs,
         cfg.ban_secs,
+        cfg.ban_growth,
+        cfg.allowlist.len(),
         args.dry_run,
         cfg.watch.iter().map(|w| &w.service).collect::<Vec<_>>()
     );
@@ -252,73 +313,84 @@ async fn run_daemon(args: Args) -> std::io::Result<()> {
         println!("[nftables] table ready (inet vortexwall)");
     }
 
-    let allowlist: Vec<IpAddr> = cfg
-        .allowlist
-        .iter()
-        .filter_map(|s| s.parse().ok())
-        .collect();
-    if allowlist.len() != cfg.allowlist.len() {
-        eprintln!("[Configuration] warning: some allowlist entries didn't parse as plain IPs (CIDR ranges aren't supported yet) and were ignored");
-    }
+    let state_path = state::default_path();
+    let mut engine = Engine::new(cfg.clone(), load_state(&state_path, args.dry_run));
 
-    let (tx, mut rx) = mpsc::channel::<detector::AuthEvent>(256);
+    // Start tailing before reading the past, so no login falls in between.
+    let (tx, mut rx) = mpsc::channel::<String>(256);
     for w in &cfg.watch {
         tokio::spawn(watch_service(w.service.clone(), tx.clone()));
     }
     drop(tx); // the loop below exits if all watchers die AND drop their senders
-
-    let mut tracker =
-        detector::FailureTracker::new(Duration::from_secs(cfg.window_secs), cfg.threshold);
-    let ban_duration = Duration::from_secs(cfg.ban_secs);
+    learn_past_logins(&mut engine, &cfg).await;
 
     let mut bans = bans::ActiveBans::default();
     let mut upkeep = tokio::time::interval(UPKEEP_INTERVAL);
+    let mut saved = engine.state().clone();
+    let mut save = |state: &State| {
+        if args.dry_run || *state == saved {
+            return;
+        }
+        match state.save(&state_path) {
+            Ok(()) => saved = state.clone(),
+            Err(e) => eprintln!("[state] couldn't save {}: {e}", state_path.display()),
+        }
+    };
 
     loop {
-        let event = tokio::select! {
-            event = rx.recv() => match event {
-                Some(event) => event,
+        let line = tokio::select! {
+            line = rx.recv() => match line {
+                Some(line) => line,
                 None => break,
             },
             _ = upkeep.tick() => {
-                tracker.prune(Instant::now());
+                engine.prune(unix_now());
                 if !args.dry_run {
                     if let Err(e) = check_table(&mut bans) {
                         eprintln!("[ERROR] nftables check failed: {e}");
                     }
                 }
+                save(engine.state());
                 continue;
             }
         };
-        let ip = event.ip;
 
-        if detector::is_never_bannable(&ip) {
-            // Doesn't even enter the tracker — a private/loopback address
-            // failing auth repeatedly is noise (or you, fat-fingering a
-            // password on your own LAN), never a ban candidate.
-            println!("[protected] {ip} had an auth failure but is loopback/private — never a ban candidate");
-            continue;
-        }
-        if allowlist.contains(&ip) {
-            continue;
-        }
-
-        if tracker.record(&event, Instant::now()) {
-            if args.dry_run {
-                println!(
-                    "[DRY-RUN] would ban {ip} for {}s (threshold {} reached)",
-                    cfg.ban_secs, cfg.threshold
-                );
-            } else {
-                match ban(ip, ban_duration, &mut bans) {
-                    Ok(()) => println!(
-                        "[BANNED] {ip} for {}s (threshold {} reached)",
-                        cfg.ban_secs, cfg.threshold
-                    ),
-                    Err(e) => eprintln!("[ERROR] failed to ban {ip}: {e}"),
+        let now = unix_now();
+        match engine.handle(&line, now) {
+            None => {}
+            Some(Action::Protected(ip)) => println!(
+                "[protected] {ip} had an auth failure but is loopback/private — never a ban candidate"
+            ),
+            Some(Action::Spared(net)) => println!(
+                "[spared] {net} reached the threshold but logged in successfully within {} days",
+                cfg.trust_login_days
+            ),
+            Some(Action::Throttled(net)) => eprintln!(
+                "[limit] {net} not banned: already {} bans this minute (max_bans_per_minute)",
+                cfg.max_bans_per_minute
+            ),
+            Some(Action::Ban(decision)) => {
+                let length = state::duration(decision.secs);
+                if args.dry_run {
+                    println!(
+                        "[DRY-RUN] would ban {} for {length} (threshold {} reached)",
+                        decision.net, cfg.threshold
+                    );
+                    engine.confirm(&decision, now);
+                    continue;
+                }
+                match ban(decision.net, decision.secs, &mut bans) {
+                    Ok(()) => {
+                        println!(
+                            "[BANNED] {} for {length} (threshold {} reached)",
+                            decision.net, cfg.threshold
+                        );
+                        engine.confirm(&decision, now);
+                        save(engine.state());
+                    }
+                    Err(e) => eprintln!("[ERROR] failed to ban {}: {e}", decision.net),
                 }
             }
-            tracker.forget(&ip);
         }
     }
 
@@ -380,13 +452,29 @@ async fn main() -> ExitCode {
             eprintln!("[test-ban] refusing — {ip} is loopback or a private range, never bannable");
             return ExitCode::FAILURE;
         }
-        return match nft::ban(ip, Duration::from_secs(60)) {
+        return match nft::ban(Net::host(ip), 60) {
             Ok(()) => {
-                println!("[test-ban] {ip} banned for 60s — check with --bans, or `nft list set inet vortexwall blackhole`");
+                println!("[test-ban] {ip} banned for 60s — check with --bans");
                 ExitCode::SUCCESS
             }
             Err(e) => {
                 eprintln!("[test-ban] failed: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if let Some(ip) = &args.why {
+        return match State::load(&state::default_path()) {
+            Ok(state) => {
+                match state.explain(ip, unix_now()) {
+                    Some(text) => print!("{text}"),
+                    None => println!("{ip} has no ban on record."),
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("[why] {e}");
                 ExitCode::FAILURE
             }
         };
@@ -420,8 +508,14 @@ async fn main() -> ExitCode {
             }
         };
         return match nft::unban(ip) {
-            Ok(()) => {
-                println!("[unban] {ip} removed");
+            Ok(lifted) if lifted.is_empty() => {
+                println!("[unban] {ip} is not banned");
+                ExitCode::SUCCESS
+            }
+            Ok(lifted) => {
+                for net in lifted {
+                    println!("[unban] {net} removed");
+                }
                 ExitCode::SUCCESS
             }
             Err(e) => {

@@ -1,3 +1,4 @@
+use crate::net::Net;
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -10,16 +11,36 @@ fn default_window_secs() -> u64 {
 fn default_ban_secs() -> u64 {
     3600
 }
+fn default_ban_growth() -> Vec<u32> {
+    vec![1, 4, 24, 168]
+}
+fn default_month() -> u64 {
+    30
+}
+fn default_ipv6_prefix() -> u8 {
+    64
+}
+fn default_max_tracked() -> usize {
+    10_000
+}
+fn default_max_bans_per_minute() -> usize {
+    120
+}
+
+/// Longest ban allowed. Longer is a typo far more often than a wish.
+const MAX_BAN_SECS: u64 = 365 * 86_400;
 
 /// One log source to watch. Just `sshd` for now — an array, not a single
 /// field, so adding a second watched service later (a web server's auth
 /// log, say) doesn't need a schema change.
 #[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct WatchConfig {
     pub service: String,
 }
 
 #[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct AppConfig {
     /// Failures within `window_secs` before an IP gets banned.
     #[serde(default = "default_threshold")]
@@ -27,14 +48,34 @@ pub struct AppConfig {
     /// The sliding window, in seconds, failures are counted over.
     #[serde(default = "default_window_secs")]
     pub window_secs: u64,
-    /// How long a ban lasts, in seconds, before nftables auto-expires it.
+    /// How long a first ban lasts, in seconds, before nftables auto-expires it.
     #[serde(default = "default_ban_secs")]
     pub ban_secs: u64,
+    /// `ban_secs` is multiplied by the first number for a first ban, the
+    /// second for the next, and so on; the last one repeats.
+    #[serde(default = "default_ban_growth")]
+    pub ban_growth: Vec<u32>,
+    /// Quiet days after a ban ends before an address counts as new again.
+    #[serde(default = "default_month")]
+    pub ban_reset_days: u64,
+    /// Never automatically ban an address that logged in successfully within
+    /// this many days. 0 turns the lockout guard off.
+    #[serde(default = "default_month")]
+    pub trust_login_days: u64,
+    /// How much of an IPv6 address identifies one attacker.
+    #[serde(default = "default_ipv6_prefix")]
+    pub ipv6_prefix: u8,
+    /// Most addresses to keep track of at once.
+    #[serde(default = "default_max_tracked")]
+    pub max_tracked: usize,
+    /// Most new bans in any one minute.
+    #[serde(default = "default_max_bans_per_minute")]
+    pub max_bans_per_minute: usize,
     /// Extra IPs/CIDRs to never ban, on top of the hardcoded loopback and
     /// private-range exclusion (see `detector::is_never_bannable`, which
     /// cannot be overridden by this config either way).
     #[serde(default)]
-    pub allowlist: Vec<String>,
+    pub allowlist: Vec<Net>,
     #[serde(default = "default_watch")]
     pub watch: Vec<WatchConfig>,
 }
@@ -90,7 +131,44 @@ pub fn validate(cfg: &AppConfig) -> Result<(), String> {
     if cfg.ban_secs == 0 {
         return Err("ban_secs must be at least 1 (0 silently expires a ban instantly)".to_string());
     }
+    if cfg.ban_growth.is_empty() || cfg.ban_growth.contains(&0) {
+        return Err("ban_growth needs at least one number, all 1 or more".to_string());
+    }
+    let longest = cfg.ban_growth.iter().copied().max().unwrap_or(1);
+    if cfg.ban_secs.saturating_mul(u64::from(longest)) > MAX_BAN_SECS {
+        return Err("ban_secs times the largest ban_growth is more than a year".to_string());
+    }
+    if cfg.ban_reset_days > 3650 || cfg.trust_login_days > 3650 {
+        return Err("ban_reset_days and trust_login_days can be at most 3650".to_string());
+    }
+    if !(32..=128).contains(&cfg.ipv6_prefix) {
+        return Err("ipv6_prefix must be between 32 and 128".to_string());
+    }
+    if cfg.max_tracked == 0 || cfg.max_bans_per_minute == 0 {
+        return Err("max_tracked and max_bans_per_minute must be at least 1".to_string());
+    }
+    if cfg.watch.is_empty() {
+        return Err("watch is empty, so nothing would be protected".to_string());
+    }
     Ok(())
+}
+
+/// Real bans must not be steered by a file other users can edit.
+pub fn check_trusted(path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if only_root_can_change(meta.uid(), meta.mode()) {
+        return Ok(());
+    }
+    Err(format!(
+        "{} can be changed by users other than root, so it can't be used for real bans. \
+         Make it root-owned (chown root, chmod 644), or use --dry-run.",
+        path.display()
+    ))
+}
+
+fn only_root_can_change(uid: u32, mode: u32) -> bool {
+    uid == 0 && mode & 0o022 == 0
 }
 
 #[cfg(test)]
@@ -98,13 +176,7 @@ mod tests {
     use super::*;
 
     fn valid_config() -> AppConfig {
-        AppConfig {
-            threshold: 5,
-            window_secs: 600,
-            ban_secs: 3600,
-            allowlist: vec![],
-            watch: default_watch(),
-        }
+        toml::from_str("").unwrap()
     }
 
     #[test]
@@ -151,5 +223,47 @@ mod tests {
             config_candidates(None, None),
             vec![PathBuf::from("/etc/vortexwall/config.toml")]
         );
+    }
+
+    #[test]
+    fn allowlist_takes_ranges_and_rejects_typos() {
+        assert!(
+            toml::from_str::<AppConfig>(r#"allowlist = ["198.51.100.0/24", "2001:db8::1"]"#)
+                .is_ok()
+        );
+        let err = toml::from_str::<AppConfig>(r#"allowlist = ["198.51.100.0/240"]"#).unwrap_err();
+        assert!(err.to_string().contains("198.51.100.0/240"), "{err}");
+    }
+
+    #[test]
+    fn misspelled_settings_are_rejected() {
+        assert!(toml::from_str::<AppConfig>("treshold = 3").is_err());
+        assert!(toml::from_str::<AppConfig>("[[watch]]\nservice = \"sshd\"\nport = 22").is_err());
+    }
+
+    #[test]
+    fn validate_rejects_settings_that_cannot_work() {
+        for bad in [
+            "ban_growth = []",
+            "ban_growth = [0]",
+            "ipv6_prefix = 16",
+            "ipv6_prefix = 129",
+            "max_tracked = 0",
+            "max_bans_per_minute = 0",
+            "ban_secs = 86400\nban_growth = [1, 400]",
+            "watch = []",
+        ] {
+            let cfg: AppConfig = toml::from_str(bad).unwrap();
+            assert!(validate(&cfg).is_err(), "{bad} should be rejected");
+        }
+        assert!(validate(&toml::from_str("").unwrap()).is_ok());
+    }
+
+    #[test]
+    fn enforcing_needs_a_config_only_root_can_change() {
+        assert!(only_root_can_change(0, 0o100644));
+        assert!(!only_root_can_change(1000, 0o100644));
+        assert!(!only_root_can_change(0, 0o100664));
+        assert!(!only_root_can_change(0, 0o100646));
     }
 }

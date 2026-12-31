@@ -4,12 +4,16 @@
 //! own tables (both ultimately run on the same nftables kernel subsystem,
 //! but as independent tables neither tool needs to know about the other).
 
+use crate::net::Net;
 use std::io;
 use std::net::IpAddr;
 use std::process::{Command, Output};
-use std::time::Duration;
 
 const TABLE: &str = "inet vortexwall";
+const SET4: &str = "blackhole";
+/// Holds whole IPv6 blocks. Before 0.2 this was `blackhole6`, which could only
+/// hold single addresses; nftables can't change that on an existing set.
+const SET6: &str = "blackhole6_blocks";
 const NOT_FOUND: &str = "No such file or directory";
 
 /// Idempotent — safe to call on every startup. `add` (not `create`)
@@ -23,14 +27,17 @@ pub fn setup() -> io::Result<()> {
         r#"
 add table {table}
 add set {table} blackhole {{ type ipv4_addr; flags timeout; }}
-add set {table} blackhole6 {{ type ipv6_addr; flags timeout; }}
+add set {table} {SET6} {{ type ipv6_addr; flags interval, timeout; }}
 add chain {table} drop_blackholed {{ type filter hook prerouting priority -300; policy accept; }}
 flush chain {table} drop_blackholed
 add rule {table} drop_blackholed ip saddr @blackhole drop
-add rule {table} drop_blackholed ip6 saddr @blackhole6 drop
+add rule {table} drop_blackholed ip6 saddr @{SET6} drop
 "#,
         table = TABLE
-    ))
+    ))?;
+    // Left behind by an upgrade from 0.1; failing means it isn't there.
+    let _ = run_script(&format!("delete set {TABLE} blackhole6"));
+    Ok(())
 }
 
 /// Removes the entire table — every rule, every currently-banned IP, gone.
@@ -47,51 +54,74 @@ pub fn teardown() -> io::Result<()> {
     }
 }
 
-fn set_name(ip: &IpAddr) -> &'static str {
-    match ip {
-        IpAddr::V4(_) => "blackhole",
-        IpAddr::V6(_) => "blackhole6",
+fn set_name(net: &Net) -> &'static str {
+    if net.is_ipv4() {
+        SET4
+    } else {
+        SET6
     }
 }
 
-pub fn ban(ip: IpAddr, duration: Duration) -> io::Result<()> {
-    let secs = duration.as_secs().max(1);
-    run_script(&format!(
-        "add element {table} {set} {{ {ip} timeout {secs}s }}",
-        table = TABLE,
-        set = set_name(&ip)
-    ))
+pub fn ban(net: Net, secs: u64) -> io::Result<()> {
+    let add = format!(
+        "add element {TABLE} {} {{ {net} timeout {}s }}\n",
+        set_name(&net),
+        secs.max(1)
+    );
+    let Err(first) = run_script(&add) else {
+        return Ok(());
+    };
+    // nftables refuses a block when an address inside it is already banned.
+    // Swap those smaller bans for the new one, all in one step.
+    let inside: Vec<Net> = list_banned()?
+        .into_iter()
+        .filter(|banned| banned.overlaps(&net))
+        .collect();
+    if inside.is_empty() {
+        return Err(first);
+    }
+    run_script(&(delete_elements(&inside) + &add))
 }
 
-pub fn unban(ip: IpAddr) -> io::Result<()> {
-    run_script(&format!(
-        "delete element {table} {set} {{ {ip} }}",
-        table = TABLE,
-        set = set_name(&ip)
-    ))
+fn delete_elements(nets: &[Net]) -> String {
+    nets.iter()
+        .map(|net| format!("delete element {TABLE} {} {{ {net} }}\n", set_name(net)))
+        .collect()
 }
 
-/// Every currently-banned IP, parsed from `nft`'s plain-text set listing.
+/// Lift whatever ban covers this address. Returns what was lifted.
+pub fn unban(ip: IpAddr) -> io::Result<Vec<Net>> {
+    let covering: Vec<Net> = list_banned()?
+        .into_iter()
+        .filter(|net| net.contains(&ip))
+        .collect();
+    if !covering.is_empty() {
+        run_script(&delete_elements(&covering))?;
+    }
+    Ok(covering)
+}
+
+/// Every current ban, parsed from `nft`'s plain-text set listing.
 /// A missing table means nothing is banned; any other failure (most often:
 /// not root) is an error, so "couldn't look" never reads as "no bans".
-pub fn list_banned() -> io::Result<Vec<IpAddr>> {
-    let mut ips = Vec::new();
-    for set in ["blackhole", "blackhole6"] {
+pub fn list_banned() -> io::Result<Vec<Net>> {
+    let mut nets = Vec::new();
+    for set in [SET4, SET6] {
         let output = nft()
             .args(["list", "set"])
             .args(TABLE.split_whitespace())
             .arg(set)
             .output()?;
-        ips.extend(parse_set_listing(
+        nets.extend(parse_set_listing(
             output.status.success(),
             &String::from_utf8_lossy(&output.stdout),
             &stderr_of(&output),
         )?);
     }
-    Ok(ips)
+    Ok(nets)
 }
 
-fn parse_set_listing(ok: bool, stdout: &str, stderr: &str) -> io::Result<Vec<IpAddr>> {
+fn parse_set_listing(ok: bool, stdout: &str, stderr: &str) -> io::Result<Vec<Net>> {
     if !ok {
         return if stderr.contains(NOT_FOUND) {
             Ok(Vec::new())
@@ -126,9 +156,12 @@ pub fn is_ready() -> io::Result<bool> {
 }
 
 fn rules_present(listing: &str) -> bool {
-    ["ip saddr @blackhole drop", "ip6 saddr @blackhole6 drop"]
-        .iter()
-        .all(|rule| listing.lines().any(|line| line.trim() == *rule))
+    [
+        format!("ip saddr @{SET4} drop"),
+        format!("ip6 saddr @{SET6} drop"),
+    ]
+    .iter()
+    .all(|rule| listing.lines().any(|line| line.trim() == rule))
 }
 
 /// `nft`, with its messages pinned to English: `NOT_FOUND` is matched on.
@@ -170,10 +203,10 @@ mod tests {
 
     #[test]
     fn set_name_picks_the_matching_family() {
-        let v4: IpAddr = "198.51.100.7".parse().unwrap();
-        let v6: IpAddr = "2001:db8::1".parse().unwrap();
+        let v4: Net = "198.51.100.7".parse().unwrap();
+        let v6: Net = "2001:db8::1".parse().unwrap();
         assert_eq!(set_name(&v4), "blackhole");
-        assert_eq!(set_name(&v6), "blackhole6");
+        assert_eq!(set_name(&v6), SET6);
     }
 
     #[test]
@@ -194,17 +227,17 @@ mod tests {
 
     #[test]
     fn listing_bans_reads_both_families() {
-        let stdout = "table inet vortexwall {\n\tset blackhole {\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t\telements = { 198.51.100.7 timeout 1h expires 59m2s, 2001:db8::1 timeout 1h expires 3s }\n\t}\n}\n";
-        let want: Vec<IpAddr> = vec![
+        let stdout = "table inet vortexwall {\n\tset blackhole {\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t\telements = { 198.51.100.7 timeout 1h expires 59m2s, 2001:db8:1:2::/64 timeout 1h expires 3s }\n\t}\n}\n";
+        let want: Vec<Net> = vec![
             "198.51.100.7".parse().unwrap(),
-            "2001:db8::1".parse().unwrap(),
+            "2001:db8:1:2::/64".parse().unwrap(),
         ];
         assert_eq!(parse_set_listing(true, stdout, "").unwrap(), want);
     }
 
     #[test]
     fn rules_present_needs_both_drop_rules() {
-        let full = "chain drop_blackholed {\n\ttype filter hook prerouting priority raw; policy accept;\n\tip saddr @blackhole drop\n\tip6 saddr @blackhole6 drop\n}";
+        let full = "chain drop_blackholed {\n\ttype filter hook prerouting priority raw; policy accept;\n\tip saddr @blackhole drop\n\tip6 saddr @blackhole6_blocks drop\n}";
         assert!(rules_present(full));
         assert!(!rules_present(
             &full.replace("\tip saddr @blackhole drop\n", "")

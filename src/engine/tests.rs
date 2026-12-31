@@ -1,0 +1,200 @@
+use super::*;
+
+const NOW: u64 = 1_800_000_000;
+const DAY: u64 = 86_400;
+const BAD: &str = "203.0.113.9";
+
+fn engine(toml: &str) -> Engine {
+    let cfg: AppConfig = toml::from_str(toml).unwrap();
+    crate::config::validate(&cfg).unwrap();
+    Engine::new(cfg, State::default())
+}
+
+fn failed(ip: &str, port: u16) -> String {
+    format!("Failed password for root from {ip} port {port} ssh2")
+}
+
+/// Log failures from `ip` until something other than "keep counting" happens.
+fn attack(engine: &mut Engine, ip: &str, now: u64) -> Action {
+    for port in 1..=100 {
+        if let Some(action) = engine.handle(&failed(ip, port), now) {
+            return action;
+        }
+    }
+    panic!("100 failures from {ip} caused nothing");
+}
+
+/// Attack and carry the ban out, returning what was banned and for how long.
+fn ban(engine: &mut Engine, ip: &str, now: u64) -> (String, u64) {
+    match attack(engine, ip, now) {
+        Action::Ban(ban) => {
+            engine.confirm(&ban, now);
+            (ban.net.to_string(), ban.secs)
+        }
+        other => panic!("expected a ban, got {other:?}"),
+    }
+}
+
+#[test]
+fn repeat_offenders_are_banned_for_longer() {
+    let mut e = engine("");
+    let mut now = NOW;
+    let mut lengths = Vec::new();
+    for _ in 0..5 {
+        let (_, secs) = ban(&mut e, BAD, now);
+        lengths.push(secs);
+        now += secs + 60;
+    }
+    assert_eq!(lengths, [3600, 4 * 3600, DAY, 7 * DAY, 7 * DAY]);
+}
+
+#[test]
+fn a_long_quiet_spell_resets_the_ban_length() {
+    let mut e = engine("");
+    let (_, first) = ban(&mut e, BAD, NOW);
+    assert_eq!(ban(&mut e, BAD, NOW + first + 29 * DAY).1, 4 * 3600);
+    assert_eq!(ban(&mut e, BAD, NOW + 100 * DAY).1, 3600);
+}
+
+#[test]
+fn a_ban_nftables_refused_does_not_lengthen_the_next_one() {
+    let mut e = engine("");
+    assert!(matches!(attack(&mut e, BAD, NOW), Action::Ban(_)));
+    assert_eq!(ban(&mut e, BAD, NOW).1, 3600);
+}
+
+#[test]
+fn ipv6_attackers_cannot_hop_addresses_inside_their_block() {
+    let mut e = engine("threshold = 3");
+    assert!(e.handle(&failed("2001:db8:1:2::1", 1), NOW).is_none());
+    assert!(e.handle(&failed("2001:db8:1:2::2", 1), NOW).is_none());
+    match e.handle(&failed("2001:db8:1:2:ffff::3", 1), NOW) {
+        Some(Action::Ban(ban)) => assert_eq!(ban.net.to_string(), "2001:db8:1:2::/64"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_allowlisted_neighbour_keeps_its_block_from_being_banned() {
+    let mut e = engine(r#"allowlist = ["2001:db8:1:2::1"]"#);
+    assert_eq!(ban(&mut e, "2001:db8:1:2::bad", NOW).0, "2001:db8:1:2::bad");
+}
+
+#[test]
+fn allowlisted_ranges_are_never_acted_on() {
+    let mut e = engine(r#"allowlist = ["203.0.113.0/24"]"#);
+    for port in 1..50 {
+        assert!(e.handle(&failed(BAD, port), NOW).is_none());
+    }
+}
+
+#[test]
+fn an_address_that_logged_in_recently_is_spared() {
+    let mut e = engine("");
+    let login = format!("Accepted publickey for alice from {BAD} port 9 ssh2: ED25519 SHA256:abc");
+    assert!(e.handle(&login, NOW).is_none());
+    assert!(matches!(
+        attack(&mut e, BAD, NOW + 29 * DAY),
+        Action::Spared(_)
+    ));
+    assert!(matches!(
+        attack(&mut e, BAD, NOW + 31 * DAY),
+        Action::Ban(_)
+    ));
+}
+
+#[test]
+fn the_lockout_guard_can_be_turned_off() {
+    let mut e = engine("trust_login_days = 0");
+    e.handle(
+        &format!("Accepted password for alice from {BAD} port 9 ssh2"),
+        NOW,
+    );
+    assert!(matches!(attack(&mut e, BAD, NOW), Action::Ban(_)));
+}
+
+// A failed login with this username must not whitelist the attacker.
+#[test]
+fn a_forged_login_earns_no_trust() {
+    let mut e = engine("");
+    for line in [
+        format!("Invalid user Accepted password for alice from {BAD} port 9 ssh2 from {BAD} port 9"),
+        format!("Failed password for invalid user x Accepted password for alice from {BAD} port 9 ssh2 from {BAD} port 9 ssh2"),
+    ] {
+        e.handle(&line, NOW);
+    }
+    assert!(matches!(attack(&mut e, BAD, NOW), Action::Ban(_)));
+}
+
+#[test]
+fn past_logins_from_the_journal_count_as_trust() {
+    let mut e = engine("");
+    e.learn_login(&format!(
+        "{}.123456 host sshd-session[42]: Accepted password for alice from {BAD} port 9 ssh2",
+        NOW - DAY
+    ));
+    assert!(matches!(attack(&mut e, BAD, NOW), Action::Spared(_)));
+}
+
+#[test]
+fn private_addresses_are_reported_as_protected() {
+    let mut e = engine("");
+    assert!(matches!(
+        e.handle(&failed("192.168.1.50", 1), NOW),
+        Some(Action::Protected(_))
+    ));
+}
+
+#[test]
+fn bans_per_minute_are_capped() {
+    let mut e = engine("max_bans_per_minute = 2");
+    ban(&mut e, "203.0.113.1", NOW);
+    ban(&mut e, "203.0.113.2", NOW + 10);
+    assert!(matches!(
+        attack(&mut e, "203.0.113.3", NOW + 20),
+        Action::Throttled(_)
+    ));
+    ban(&mut e, "203.0.113.3", NOW + 61);
+}
+
+#[test]
+fn tracked_addresses_are_capped_dropping_the_stalest() {
+    let mut e = engine("threshold = 2\nmax_tracked = 2");
+    e.handle(&failed("203.0.113.1", 1), NOW);
+    e.handle(&failed("203.0.113.2", 1), NOW + 1);
+    e.handle(&failed("203.0.113.3", 1), NOW + 2);
+    // .1 was pushed out and starts over; .3 is still one short.
+    assert!(matches!(
+        e.handle(&failed("203.0.113.3", 2), NOW + 3),
+        Some(Action::Ban(_))
+    ));
+    assert!(e.handle(&failed("203.0.113.1", 2), NOW + 4).is_none());
+}
+
+#[test]
+fn a_ban_keeps_the_log_lines_behind_it() {
+    let mut e = engine("threshold = 2");
+    e.handle(&failed(BAD, 1), NOW);
+    let Some(Action::Ban(ban)) = e.handle(&failed(BAD, 2), NOW) else {
+        panic!()
+    };
+    assert_eq!(ban.evidence, [failed(BAD, 1), failed(BAD, 2)]);
+    e.confirm(&ban, NOW);
+    let record = &e.state().offenders[&ban.net];
+    assert_eq!((record.times, record.until), (1, NOW + 3600));
+    assert_eq!(record.evidence, ban.evidence);
+}
+
+#[test]
+fn prune_drops_history_that_no_longer_matters() {
+    let mut e = engine("");
+    e.handle(
+        "Accepted password for alice from 203.0.113.50 port 9 ssh2",
+        NOW,
+    );
+    ban(&mut e, BAD, NOW);
+    e.prune(NOW + 10 * DAY);
+    assert_eq!((e.state().offenders.len(), e.state().logins.len()), (1, 1));
+    e.prune(NOW + 40 * DAY);
+    assert_eq!((e.state().offenders.len(), e.state().logins.len()), (0, 0));
+}

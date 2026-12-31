@@ -88,6 +88,19 @@ run_full_gates() {
         "Tests" \
         cargo test --all-targets
 
+    run_gate \
+        "Toggle script" \
+        scripts/toggle-test
+
+    run_gate \
+        "Build" \
+        cargo build
+
+    run_gate \
+        "Firewall (isolated network namespace)" \
+        unshare -rn scripts/firewall-test \
+            "$(cargo metadata --format-version 1 --no-deps | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')/debug/vortexwall"
+
     if command -v cargo-deny >/dev/null 2>&1; then
         run_gate \
             "Supply-chain checks (cargo deny)" \

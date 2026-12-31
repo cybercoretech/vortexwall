@@ -1,30 +1,61 @@
 #!/bin/bash
-# vortexwall-toggle on|off|status — switch VortexWall between dry-run
-# (vortexwall.service, logs only) and real enforcement
+# vortexwall-toggle on|off|try [minutes]|keep|status — switch VortexWall
+# between dry-run (vortexwall.service, logs only) and real enforcement
 # (vortexwall-enforce.service, bans via nftables). Root-only.
 #
-# The choice persists across reboots: exactly one of the two units is
-# enabled at any time, so boot comes back in the mode last selected.
+# on/off persist across reboots: exactly one of the two units is enabled at
+# any time, so boot comes back in the mode last selected. `try` enforces for
+# a few minutes and then goes back to dry-run by itself, lifting every ban,
+# unless you confirm with `keep`. A reboot ends a trial too.
 set -euo pipefail
 
+usage() {
+  echo "Usage: vortexwall-toggle on|off|try [minutes]|keep|status" >&2
+  exit 1
+}
+
+end_trial() {
+  systemctl stop vortexwall-trial.timer 2>/dev/null || true
+}
+
 case "${1:-}" in
-  on)
+  on|keep)
+    end_trial
     systemctl disable --now vortexwall.service 2>/dev/null || true
     systemctl enable --now vortexwall-enforce.service
     echo "VortexWall: ENFORCING (bans are real, persists across reboots). Undo: vortexwall-toggle off"
     ;;
+  try)
+    minutes="${2:-10}"
+    [[ "$minutes" =~ ^[1-9][0-9]{0,2}$ ]] || usage
+    if systemctl is-enabled --quiet vortexwall-enforce.service; then
+      echo "VortexWall is already enforcing for good; run 'vortexwall-toggle off' first to try it." >&2
+      exit 1
+    fi
+    end_trial
+    # Schedule the way back before anything can lock you out.
+    systemd-run --quiet --collect --unit=vortexwall-trial --on-active="${minutes}m" /usr/local/sbin/vortexwall-toggle off
+    systemctl start vortexwall-enforce.service
+    echo "VortexWall: ENFORCING for $minutes minutes, then back to dry-run with every ban lifted."
+    echo "Open a new SSH session to check you can still get in, then run: vortexwall-toggle keep"
+    ;;
   off)
+    end_trial
     systemctl disable --now vortexwall-enforce.service 2>/dev/null || true
+    # Bans live in nftables, not in the service: lift them too.
+    /usr/local/bin/vortexwall --teardown
     systemctl enable --now vortexwall.service
-    echo "VortexWall: dry-run (logging only, persists across reboots)"
+    echo "VortexWall: dry-run (logging only, all bans lifted, persists across reboots)"
     ;;
   status)
     for u in vortexwall.service vortexwall-enforce.service; do
       printf '%-28s %-9s %s\n' "$u" "$(systemctl is-active "$u")" "$(systemctl is-enabled "$u" 2>/dev/null)"
     done
+    if systemctl is-active --quiet vortexwall-trial.timer; then
+      echo "Trial running: goes back to dry-run unless you run 'vortexwall-toggle keep'"
+    fi
     ;;
   *)
-    echo "Usage: vortexwall-toggle on|off|status" >&2
-    exit 1
+    usage
     ;;
 esac

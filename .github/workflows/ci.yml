@@ -65,6 +65,16 @@ jobs:
       - name: Test
         run: cargo test --all-targets
 
+      - name: Toggle script
+        run: scripts/toggle-test
+
+      # Real nftables, in a network namespace of its own.
+      - name: Firewall
+        run: |
+          sudo apt-get install -y --no-install-recommends nftables iproute2 iputils-ping
+          cargo build
+          sudo unshare -n scripts/firewall-test target/debug/vortexwall
+
   supply-chain:
     name: Supply-chain checks
     runs-on: ubuntu-latest
