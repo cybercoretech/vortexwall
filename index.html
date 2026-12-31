@@ -445,9 +445,8 @@
     </div>
     <div class="plate install-card">
       <span class="rivet tl"></span><span class="rivet tr"></span><span class="rivet bl"></span><span class="rivet br"></span>
-      <div class="os-tabs" role="tablist">
-        <button class="os-tab active" data-os="linux" onclick="vwSetOs('linux')">Linux</button>
-        <button class="os-tab" data-os="macos" onclick="vwSetOs('macos')">macOS</button>
+      <div class="os-tabs">
+        <span class="os-tab active">Linux</span>
       </div>
       <div class="cmd-row">
         <span class="prompt">&gt;_</span>
@@ -482,14 +481,6 @@
 </footer>
 
 <script>
-  const CMDS = {
-    linux: 'curl -fsSL https://raw.githubusercontent.com/cybercoretech/vortexwall/main/install.sh | sh',
-    macos: 'curl -fsSL https://raw.githubusercontent.com/cybercoretech/vortexwall/main/install.sh | sh'
-  };
-  function vwSetOs(os) {
-    document.querySelectorAll('.os-tab').forEach(t => t.classList.toggle('active', t.dataset.os === os));
-    document.getElementById('vw-cmd').textContent = CMDS[os];
-  }
   function vwCopy(btn) {
     const text = document.getElementById('vw-cmd').textContent;
     navigator.clipboard?.writeText(text).then(() => {
@@ -497,6 +488,5 @@
       setTimeout(() => btn.classList.remove('copied'), 1400);
     }).catch(() => {});
   }
-  try { if (/Mac OS X|Macintosh/.test(navigator.userAgent)) vwSetOs('macos'); } catch (e) {}
 </script>
   <script type="module" src="https://cybercoretech.github.io/kit/contact.js"></script>

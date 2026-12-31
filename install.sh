@@ -3,10 +3,10 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/cybercoretech/vortexwall/main/install.sh | sh
 #
-# Supported: Linux (x86_64, aarch64) and macOS (x86_64, aarch64).
+# Supported: Linux (x86_64, aarch64). VortexWall needs nftables and systemd.
 set -eu
 
-REPO="cybercore-tech/vortexwall"
+REPO="cybercoretech/vortexwall"
 INSTALL_DIR="${VORTEXWALL_INSTALL_DIR:-$HOME/.local/bin}"
 
 die() {
@@ -36,8 +36,7 @@ sha256_check() {
 os="$(uname -s)"
 case "$os" in
   Linux) platform="unknown-linux-gnu" ;;
-  Darwin) platform="apple-darwin" ;;
-  *) die "unsupported OS: $os (VortexWall supports Linux and macOS)" ;;
+  *) die "unsupported OS: $os (VortexWall needs Linux with nftables and systemd)" ;;
 esac
 
 arch="$(uname -m)"
