@@ -1,0 +1,10 @@
+# VortexWall settings. Every line is optional; these are the defaults.
+# The service reads /etc/vortexwall/config.toml.
+
+threshold = 5       # failed logins within window_secs before a ban
+window_secs = 600   # how far back failures are counted
+ban_secs = 3600     # how long a ban lasts
+allowlist = []      # exact IPs to never ban, e.g. ["198.51.100.7"]
+
+[[watch]]
+service = "sshd"    # systemd unit whose journal is watched

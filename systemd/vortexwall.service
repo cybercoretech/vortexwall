@@ -1,19 +1,19 @@
 [Unit]
-Description=VortexWall — active-blackholing firewall (starts in --dry-run; edit ExecStart to enable real bans)
+Description=VortexWall — active-blackholing firewall (--dry-run: logs only; use vortexwall-toggle for real bans)
 Documentation=https://github.com/cybercoretech/vortexwall
 After=network.target sshd.service
 
 [Service]
 Type=simple
-User=raven
-Group=raven
+# A throwaway system user that exists only while the service runs, so there
+# is no account to create and nothing to edit per machine.
+DynamicUser=yes
 # Read access to the system journal (journalctl -f -u sshd) without
 # running as root -- the default ACL on /var/log/journal grants this
 # to the systemd-journal group, same as ghostport-firewall's own unit.
 SupplementaryGroups=systemd-journal
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN
-WorkingDirectory=/home/raven/tools/daemons/vortexwall
 # Run a root-owned copy (/usr/local/bin), not the cargo build dir: this
 # process holds CAP_NET_ADMIN, so its binary must not be user-writable.
 ExecStart=/usr/local/bin/vortexwall --dry-run
@@ -21,7 +21,7 @@ Restart=on-failure
 RestartSec=5
 
 # Sandboxing. Real runtime footprint: reads its own optional
-# config.toml under $HOME (ProtectHome=read-only), reads the system
+# /etc/vortexwall/config.toml, reads the system
 # journal (systemd-journal group above), and shells out to `nft`
 # (needs the CAP_NET_ADMIN already granted above). No networking of
 # its own -- no AF_INET/AF_INET6 needed, unlike wraithflow -- and it
@@ -30,7 +30,7 @@ RestartSec=5
 # hardening on this host doesn't apply here.
 NoNewPrivileges=true
 ProtectSystem=strict
-ProtectHome=read-only
+ProtectHome=yes
 PrivateTmp=true
 # AF_NETLINK is load-bearing: `nft`'s own netlink socket calls run
 # under this unit's seccomp filter (inherited across execve), not just

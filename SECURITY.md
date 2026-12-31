@@ -9,8 +9,13 @@ doesn't — read this before ever turning off `--dry-run`.
 
 - **No network listener at all.** VortexWall only reads the local
   systemd journal (`journalctl -f`) and shells out to `nft` — nothing
-  in this daemon ever binds a socket. There's no remote attack surface
-  to exploit in the first place.
+  in this daemon ever binds a socket.
+- **Forged log lines.** The log is still a way in: sshd writes the
+  username and the disconnect message exactly as the client sent them, so
+  anyone who can reach port 22 can put text in it. In 0.1.0 that text could
+  name another address and get it banned. Since 0.1.1 every pattern must
+  match the whole line and takes the address only from where sshd itself
+  writes it, with tests for each known forgery. Upgrade if you run 0.1.0.
 - **Loopback and private ranges can never be banned, regardless of
   config.** `detector::is_never_bannable` hardcodes this exclusion for
   every RFC1918/RFC4193 range and loopback — it isn't a config
@@ -21,8 +26,10 @@ doesn't — read this before ever turning off `--dry-run`.
   `nft::ban` are never called — every would-be ban is logged
   (`[DRY-RUN] would ban ...`) with nothing touching the actual
   firewall state. The deployed unit starts in `--dry-run` by design;
-  switching to real bans is a deliberate `ExecStart` edit, not a flag
-  flip that's easy to do by accident.
+  switching to real bans is a deliberate `vortexwall-toggle on`.
+- **Settings come from a trusted place.** The service reads
+  `/etc/vortexwall/config.toml`, runs as a throwaway user and can't see
+  home folders. The current directory is never searched for a config.
 - **Config is validated before anything else happens.**
   `config::validate` rejects `threshold`/`window_secs`/`ban_secs` of
   `0` at startup — these would otherwise silently disable banning
@@ -38,7 +45,7 @@ doesn't — read this before ever turning off `--dry-run`.
 - **A compromised `nft` binary, or a local attacker who already has
   `CAP_NET_ADMIN`-equivalent access.** This hardening pass narrows what
   a *compromised vortexwall process* could do to the rest of the
-  system (no home write access beyond reading config, no unnecessary
+  system (no home access, no unnecessary
   kernel/module/cgroup access, no realtime scheduling) — it isn't
   protection for vortexwall against a host-level compromise that
   happens some other way. Same framing GhostPort's own `SECURITY.md`
@@ -61,7 +68,9 @@ or for watching a log source you don't control.
 
 ## Reporting a vulnerability
 
-Email **[security@cybercoretech.net](mailto:security@cybercoretech.net)**. Include:
+Use **[Report a vulnerability](https://github.com/cybercoretech/vortexwall/security/advisories/new)**
+on GitHub, or email
+**[security@cybercoretech.net](mailto:security@cybercoretech.net)**. Include:
 
 - the affected file/commit and a minimal repro or PoC
 - what you'd expect to happen instead
@@ -73,5 +82,5 @@ shipped.
 
 ## Supported versions
 
-Only the latest commit on `main` is supported — there's no tagged
-release yet.
+Only the [latest release](https://github.com/cybercoretech/vortexwall/releases/latest)
+is supported.

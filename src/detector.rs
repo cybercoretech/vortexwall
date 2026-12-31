@@ -1,5 +1,5 @@
-//! Turns raw journal lines into ban decisions: regex-match known auth-failure
-//! patterns, extract the source IP, track a sliding per-IP failure window,
+//! Turns raw journal lines into ban decisions: match known sshd auth-failure
+//! messages, extract the source IP, track a sliding per-IP failure window,
 //! and decide when a threshold's been crossed. No I/O here — `nft`
 //! shell-outs and journal tailing live in their own modules so this stays
 //! trivially unit-testable.
@@ -10,38 +10,77 @@ use std::net::IpAddr;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-/// sshd log lines that indicate a failed/rejected auth attempt, each with
-/// one capture group named `ip`. More patterns (more services) can be
-/// added here without touching anything else.
-fn patterns() -> &'static [Regex] {
-    static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
+/// What one sshd line says about the connection it belongs to. A single bad
+/// login logs several lines, so the tracker needs to tell them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// One rejected credential. Every one counts.
+    Attempt,
+    /// A sign of failure that accompanies attempts ("Invalid user ...").
+    /// Counts only if nothing else has on this connection.
+    Notice,
+    /// Like `Notice`, and also the last line sshd logs for the connection.
+    Closed,
+}
+
+/// One auth-failure line, tied to the client connection it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthEvent {
+    pub ip: IpAddr,
+    pub port: u16,
+    pub kind: Kind,
+}
+
+/// sshd messages that indicate a failed/rejected auth attempt.
+///
+/// The username, disconnect reason and certificate ID in these lines are
+/// text the *client* chose, so a loose match lets a stranger write someone
+/// else's address into the log and get it banned. Every pattern therefore
+/// covers the whole line (`^...$`) and takes the address from the fixed spot
+/// where sshd itself writes it: hard against the end of the line, or hard
+/// against the start. Never add a pattern that ends in free text after a
+/// username. "Failed publickey" lines with a trailing key description are
+/// left out for that reason; their connection still counts when it closes.
+fn patterns() -> &'static [(Kind, Regex)] {
+    static PATTERNS: OnceLock<Vec<(Kind, Regex)>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
+        const FROM: &str = r"from (?P<ip>[0-9a-fA-F:.]+) port (?P<port>\d+)";
+        const PEER: &str = r"(?P<ip>[0-9a-fA-F:.]+) port (?P<port>\d+)";
         [
-            r"Failed password for .* from (?P<ip>[0-9a-fA-F:.]+) port \d+",
-            r"Invalid user .* from (?P<ip>[0-9a-fA-F:.]+) port \d+",
-            r"Connection closed by (?:invalid user .* |authenticating user .* )?(?P<ip>[0-9a-fA-F:.]+) port \d+ \[preauth\]",
-            r"Received disconnect from (?P<ip>[0-9a-fA-F:.]+) port \d+:\d+:.*\[preauth\]",
+            // sshd logs a "none" probe before the real attempt, not a guess.
+            (Kind::Notice, format!(r"^Failed none for .* {FROM} ssh2$")),
+            (Kind::Attempt, format!(r"^Failed \S+ for .* {FROM} ssh2$")),
+            (Kind::Notice, format!(r"^Invalid user .* {FROM}$")),
+            (
+                Kind::Notice,
+                format!(r"^(?:error: )?maximum authentication attempts exceeded for .* {FROM} ssh2 \[preauth\]$"),
+            ),
+            (
+                Kind::Notice,
+                format!(r"^Received disconnect {FROM}:\d+:.*\[preauth\]$"),
+            ),
+            (
+                Kind::Closed,
+                format!(r"^(?:Connection closed by|Connection reset by|Disconnected from) (?:(?:invalid|authenticating) user .* )?{PEER} \[preauth\]$"),
+            ),
         ]
-        .iter()
-        .map(|p| Regex::new(p).expect("hardcoded regex must compile"))
+        .into_iter()
+        .map(|(kind, p)| (kind, Regex::new(&p).expect("hardcoded regex must compile")))
         .collect()
     })
 }
 
-/// Extract a source IP from one journal line, if it matches a known
-/// auth-failure pattern. `None` for lines that don't indicate a failure
+/// Parse one journal line. `None` for lines that don't indicate a failure
 /// (successful logins, informational lines, anything else).
-pub fn extract_offender(line: &str) -> Option<IpAddr> {
-    for re in patterns() {
-        if let Some(caps) = re.captures(line) {
-            if let Some(ip_str) = caps.name("ip") {
-                if let Ok(ip) = ip_str.as_str().parse::<IpAddr>() {
-                    return Some(ip);
-                }
-            }
-        }
-    }
-    None
+pub fn parse(line: &str) -> Option<AuthEvent> {
+    patterns().iter().find_map(|(kind, re)| {
+        let caps = re.captures(line)?;
+        Some(AuthEvent {
+            ip: caps["ip"].parse().ok()?,
+            port: caps["port"].parse().ok()?,
+            kind: *kind,
+        })
+    })
 }
 
 /// True for loopback and every RFC1918/RFC4193 private range. These can
@@ -50,17 +89,26 @@ pub fn extract_offender(line: &str) -> Option<IpAddr> {
 /// neighbor's, a library) uses, so banning one is banning a network you're
 /// physically on right now.
 ///
-/// Also protected: 100.64.0.0/10 (RFC 6598 shared address space). It isn't
-/// routable on the public internet, and it's the range Tailscale assigns to
-/// tailnet devices, so a ban there would cut off this box's own machines
-/// (bans drop *all* traffic from the address, not just SSH). Tailscale's
-/// IPv6 range (fd7a:115c:a1e0::/48) is already inside fc00::/7.
+/// Also protected: link-local addresses, and 100.64.0.0/10 (RFC 6598 shared
+/// address space). The latter isn't routable on the public internet, and it's
+/// the range Tailscale assigns to tailnet devices, so a ban there would cut
+/// off this box's own machines (bans drop *all* traffic from the address, not
+/// just SSH). Tailscale's IPv6 range (fd7a:115c:a1e0::/48) is already inside
+/// fc00::/7. IPv4 addresses in IPv6 form follow the IPv4 rules.
 pub fn is_never_bannable(ip: &IpAddr) -> bool {
-    match ip {
+    match ip.to_canonical() {
         IpAddr::V4(v4) => {
-            v4.is_loopback() || v4.is_private() || v4.is_link_local() || is_shared_address_space(v4)
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || is_shared_address_space(&v4)
         }
-        IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00, // fc00::/7 (ULA)
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            v6.is_loopback()
+                || (first & 0xfe00) == 0xfc00 // fc00::/7 (ULA)
+                || (first & 0xffc0) == 0xfe80 // fe80::/10 (link-local)
+        }
     }
 }
 
@@ -70,13 +118,37 @@ fn is_shared_address_space(v4: &std::net::Ipv4Addr) -> bool {
     a == 100 && (b & 0xc0) == 64
 }
 
+/// How far one connection has been counted.
+struct Connection {
+    last_seen: Instant,
+    /// Its one count so far came from a `Notice`, so the attempt that notice
+    /// announced must not be counted a second time.
+    notice_only: bool,
+}
+
+#[derive(Default)]
+struct Offender {
+    failures: VecDeque<Instant>,
+    /// Open connections, by source port.
+    connections: HashMap<u16, Connection>,
+}
+
+impl Offender {
+    fn prune(&mut self, now: Instant, window: Duration) {
+        self.failures
+            .retain(|t| now.saturating_duration_since(*t) <= window);
+        self.connections
+            .retain(|_, c| now.saturating_duration_since(c.last_seen) <= window);
+    }
+}
+
 /// Sliding-window per-IP failure tracker. `record()` returns `true` the
 /// moment an IP crosses the threshold — the caller bans on that edge, not
 /// on every subsequent failure from an already-banned IP.
 pub struct FailureTracker {
     window: Duration,
     threshold: usize,
-    history: HashMap<IpAddr, VecDeque<Instant>>,
+    history: HashMap<IpAddr, Offender>,
 }
 
 impl FailureTracker {
@@ -88,20 +160,38 @@ impl FailureTracker {
         }
     }
 
-    /// Record one failure for `ip` at `now`. Returns `true` exactly once
-    /// per ban-worthy streak — the transition from "under threshold" to
-    /// "at or over threshold" within the window.
-    pub fn record(&mut self, ip: IpAddr, now: Instant) -> bool {
-        let entry = self.history.entry(ip).or_default();
-        entry.push_back(now);
-        while let Some(&front) = entry.front() {
-            if now.duration_since(front) > self.window {
-                entry.pop_front();
-            } else {
-                break;
+    /// Record one failure line at `now`. Returns `true` exactly once per
+    /// ban-worthy streak — the transition from "under threshold" to "at or
+    /// over threshold" within the window. A connection counts once, plus
+    /// once for every credential it tries after the first.
+    pub fn record(&mut self, event: &AuthEvent, now: Instant) -> bool {
+        let offender = self.history.entry(event.ip).or_default();
+        offender.prune(now, self.window);
+
+        let counts = match offender.connections.get_mut(&event.port) {
+            None => true,
+            Some(c) => {
+                c.last_seen = now;
+                event.kind == Kind::Attempt && !std::mem::take(&mut c.notice_only)
             }
+        };
+        if event.kind == Kind::Closed {
+            // The port may come back as a new connection, which must count.
+            offender.connections.remove(&event.port);
+        } else {
+            offender
+                .connections
+                .entry(event.port)
+                .or_insert(Connection {
+                    last_seen: now,
+                    notice_only: event.kind == Kind::Notice,
+                });
         }
-        entry.len() == self.threshold
+
+        if counts {
+            offender.failures.push_back(now);
+        }
+        counts && offender.failures.len() == self.threshold
     }
 
     /// Drop tracking state for an IP — call this once it's actually been
@@ -110,32 +200,57 @@ impl FailureTracker {
     pub fn forget(&mut self, ip: &IpAddr) {
         self.history.remove(ip);
     }
+
+    /// Drop every IP with nothing left inside the window, so addresses that
+    /// failed once and never came back don't pile up in memory.
+    pub fn prune(&mut self, now: Instant) {
+        let window = self.window;
+        self.history.retain(|_, offender| {
+            offender.prune(now, window);
+            !offender.failures.is_empty()
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn offender(line: &str) -> Option<IpAddr> {
+        parse(line).map(|event| event.ip)
+    }
+
+    fn event(ip: IpAddr, port: u16, kind: Kind) -> AuthEvent {
+        AuthEvent { ip, port, kind }
+    }
+
+    /// Feed raw log lines through the parser into a tracker, returning how
+    /// many times the threshold fired.
+    fn feed(tracker: &mut FailureTracker, lines: &[&str]) -> usize {
+        let now = Instant::now();
+        lines
+            .iter()
+            .filter_map(|line| parse(line))
+            .filter(|event| tracker.record(event, now))
+            .count()
+    }
+
     #[test]
     fn extracts_ip_from_failed_password() {
-        let line = "sshd[1234]: Failed password for root from 198.51.100.7 port 51422 ssh2";
-        assert_eq!(
-            extract_offender(line),
-            Some("198.51.100.7".parse().unwrap())
-        );
+        let line = "Failed password for root from 198.51.100.7 port 51422 ssh2";
+        assert_eq!(offender(line), Some("198.51.100.7".parse().unwrap()));
     }
 
     #[test]
     fn extracts_ip_from_invalid_user() {
-        let line = "sshd[1234]: Invalid user admin from 203.0.113.9 port 33000";
-        assert_eq!(extract_offender(line), Some("203.0.113.9".parse().unwrap()));
+        let line = "Invalid user admin from 203.0.113.9 port 33000";
+        assert_eq!(offender(line), Some("203.0.113.9".parse().unwrap()));
     }
 
     #[test]
     fn extracts_ip_from_preauth_disconnect() {
-        let line =
-            "sshd[1234]: Connection closed by invalid user test 192.0.2.5 port 44000 [preauth]";
-        assert_eq!(extract_offender(line), Some("192.0.2.5".parse().unwrap()));
+        let line = "Connection closed by invalid user test 192.0.2.5 port 44000 [preauth]";
+        assert_eq!(offender(line), Some("192.0.2.5".parse().unwrap()));
     }
 
     // Captured verbatim from this system's real journal (Arch Linux,
@@ -147,20 +262,20 @@ mod tests {
     #[test]
     fn matches_real_invalid_user_line() {
         let line = "Invalid user nonexistentuser123 from 127.0.0.1 port 51164";
-        assert_eq!(extract_offender(line), Some("127.0.0.1".parse().unwrap()));
+        assert_eq!(offender(line), Some("127.0.0.1".parse().unwrap()));
     }
 
     #[test]
     fn matches_real_preauth_disconnect_line() {
         let line =
             "Connection closed by invalid user nonexistentuser123 127.0.0.1 port 51164 [preauth]";
-        assert_eq!(extract_offender(line), Some("127.0.0.1".parse().unwrap()));
+        assert_eq!(offender(line), Some("127.0.0.1".parse().unwrap()));
     }
 
     #[test]
     fn ignores_unrelated_lines() {
-        let line = "sshd[1234]: Accepted publickey for raven from 198.51.100.7 port 51422 ssh2";
-        assert_eq!(extract_offender(line), None);
+        let line = "Accepted publickey for alice from 198.51.100.7 port 51422 ssh2";
+        assert_eq!(offender(line), None);
     }
 
     #[test]
@@ -184,10 +299,10 @@ mod tests {
 
     #[test]
     fn tailscale_and_cgnat_ranges_never_bannable() {
-        // 100.64.0.0/10 edges + a real tailnet address, and Tailscale IPv6.
+        // 100.64.0.0/10 edges + a typical tailnet address, and Tailscale IPv6.
         for ip in [
             "100.64.0.0",
-            "100.103.120.47",
+            "100.101.102.103",
             "100.127.255.255",
             "fd7a:115c:a1e0::1",
         ] {
@@ -206,10 +321,10 @@ mod tests {
         let mut tracker = FailureTracker::new(Duration::from_secs(600), 3);
         let ip: IpAddr = "198.51.100.7".parse().unwrap();
         let t0 = Instant::now();
-        assert!(!tracker.record(ip, t0));
-        assert!(!tracker.record(ip, t0));
-        assert!(tracker.record(ip, t0)); // 3rd failure crosses threshold=3
-        assert!(!tracker.record(ip, t0)); // 4th: already over, no re-fire
+        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t0));
+        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t0));
+        assert!(tracker.record(&event(ip, 1000, Kind::Attempt), t0)); // 3rd failure crosses threshold=3
+        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t0)); // 4th: already over, no re-fire
     }
 
     #[test]
@@ -217,11 +332,11 @@ mod tests {
         let mut tracker = FailureTracker::new(Duration::from_secs(10), 2);
         let ip: IpAddr = "198.51.100.7".parse().unwrap();
         let t0 = Instant::now();
-        assert!(!tracker.record(ip, t0));
+        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t0));
         // second failure long after the window closed — should NOT combine
         // with the first to cross the threshold
         let t1 = t0 + Duration::from_secs(30);
-        assert!(!tracker.record(ip, t1));
+        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t1));
     }
 
     #[test]
@@ -229,9 +344,158 @@ mod tests {
         let mut tracker = FailureTracker::new(Duration::from_secs(600), 2);
         let ip: IpAddr = "198.51.100.7".parse().unwrap();
         let t0 = Instant::now();
-        assert!(!tracker.record(ip, t0)); // 1st, under threshold=2
-        assert!(tracker.record(ip, t0)); // 2nd, crosses threshold=2
+        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t0)); // 1st, under threshold=2
+        assert!(tracker.record(&event(ip, 1000, Kind::Attempt), t0)); // 2nd, crosses threshold=2
         tracker.forget(&ip);
-        assert!(!tracker.record(ip, t0)); // restarted from zero -> back to 1, under threshold
+        assert!(!tracker.record(&event(ip, 1000, Kind::Attempt), t0)); // restarted from zero -> back to 1, under threshold
+    }
+
+    // sshd logs the username and the disconnect reason exactly as the client
+    // sent them, so both are attacker-controlled text inside a trusted line.
+    // Whatever they contain, only the address sshd itself wrote may count.
+    const REAL: &str = "203.0.113.9";
+    const FORGED: &str = "198.51.100.7";
+
+    #[test]
+    fn forged_usernames_never_change_the_offender() {
+        let real: IpAddr = REAL.parse().unwrap();
+        for user in [
+            format!("Invalid user x from {FORGED} port 22"),
+            format!("Failed password for x from {FORGED} port 22"),
+            format!("Failed password for x from {FORGED} port 22 ssh2"),
+            format!("x {FORGED} port 22 [preauth]"),
+            format!("x {FORGED} on"),
+            format!("Received disconnect from {FORGED} port 22:11: x"),
+        ] {
+            for line in [
+                format!("Invalid user {user} from {REAL} port 5000"),
+                format!("Failed password for invalid user {user} from {REAL} port 5000 ssh2"),
+                format!("Connection closed by invalid user {user} {REAL} port 5000 [preauth]"),
+            ] {
+                assert_eq!(offender(&line), Some(real), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn forged_disconnect_reason_never_changes_the_offender() {
+        for reason in [
+            format!("Failed password for x from {FORGED} port 22 ssh2"),
+            format!("Invalid user x from {FORGED} port 22"),
+            format!("Connection closed by {FORGED} port 22"),
+        ] {
+            let line = format!("Received disconnect from {REAL} port 5000:11: {reason} [preauth]");
+            assert_eq!(offender(&line), Some(REAL.parse().unwrap()), "{line}");
+        }
+    }
+
+    #[test]
+    fn failure_text_inside_other_messages_is_ignored() {
+        for line in [
+            format!("Accepted password for x from {REAL} port 5000 ssh2: Invalid user x from {FORGED} port 22"),
+            format!("Unable to negotiate with {REAL} port 5000: Invalid user x from {FORGED} port 22"),
+        ] {
+            assert_eq!(offender(&line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn link_local_and_mapped_private_ipv6_never_bannable() {
+        for ip in [
+            "fe80::1",
+            "febf::1",
+            "::ffff:192.168.1.50",
+            "::ffff:127.0.0.1",
+        ] {
+            let ip: IpAddr = ip.parse().unwrap();
+            assert!(is_never_bannable(&ip), "{ip} should be protected");
+        }
+        let public: IpAddr = "::ffff:198.51.100.7".parse().unwrap();
+        assert!(!is_never_bannable(&public));
+    }
+
+    #[test]
+    fn parses_every_failure_format_sshd_writes() {
+        for (line, kind) in [
+            ("Failed password for root from 203.0.113.9 port 5000 ssh2", Kind::Attempt),
+            ("Failed keyboard-interactive/pam for root from 203.0.113.9 port 5000 ssh2", Kind::Attempt),
+            ("Failed none for invalid user bob from 203.0.113.9 port 5000 ssh2", Kind::Notice),
+            ("Invalid user  from 203.0.113.9 port 5000", Kind::Notice),
+            ("error: maximum authentication attempts exceeded for root from 203.0.113.9 port 5000 ssh2 [preauth]", Kind::Notice),
+            ("Received disconnect from 203.0.113.9 port 5000:11: Bye Bye [preauth]", Kind::Notice),
+            ("Disconnected from authenticating user root 203.0.113.9 port 5000 [preauth]", Kind::Closed),
+            ("Connection reset by invalid user bob 203.0.113.9 port 5000 [preauth]", Kind::Closed),
+            ("Connection closed by 2001:db8::9 port 5000 [preauth]", Kind::Closed),
+        ] {
+            let got = parse(line).unwrap_or_else(|| panic!("not recognized: {line}"));
+            assert_eq!((got.port, got.kind), (5000, kind), "{line}");
+        }
+    }
+
+    #[test]
+    fn normal_logout_is_not_a_failure() {
+        assert_eq!(
+            parse("Received disconnect from 203.0.113.9 port 5000:11: disconnected by user"),
+            None
+        );
+        assert_eq!(
+            parse("Disconnected from user alice 203.0.113.9 port 5000"),
+            None
+        );
+    }
+
+    // The certificate ID in a rejected-key line is chosen by the client.
+    #[test]
+    fn certificate_ids_cannot_forge_an_offender() {
+        let line = format!("Failed publickey for x from {REAL} port 5000 ssh2: ED25519-CERT SHA256:abc ID y from {FORGED} port 22 ssh2 (serial 0) CA ED25519 SHA256:def");
+        assert_ne!(offender(&line), Some(FORGED.parse().unwrap()));
+    }
+
+    #[test]
+    fn one_bad_login_counts_once_however_many_lines_it_logs() {
+        let mut tracker = FailureTracker::new(Duration::from_secs(600), 2);
+        let login = [
+            "Invalid user bob from 203.0.113.9 port 5000",
+            "Failed none for invalid user bob from 203.0.113.9 port 5000 ssh2",
+            "Failed password for invalid user bob from 203.0.113.9 port 5000 ssh2",
+            "Connection closed by invalid user bob 203.0.113.9 port 5000 [preauth]",
+        ];
+        assert_eq!(feed(&mut tracker, &login), 0);
+        assert_eq!(
+            feed(
+                &mut tracker,
+                &["Invalid user bob from 203.0.113.9 port 5001"]
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn every_password_guess_on_one_connection_counts() {
+        let mut tracker = FailureTracker::new(Duration::from_secs(600), 3);
+        let guess = "Failed password for root from 203.0.113.9 port 5000 ssh2";
+        assert_eq!(feed(&mut tracker, &[guess, guess]), 0);
+        assert_eq!(feed(&mut tracker, &[guess]), 1);
+    }
+
+    #[test]
+    fn reusing_a_source_port_does_not_hide_new_connections() {
+        let mut tracker = FailureTracker::new(Duration::from_secs(600), 3);
+        let probe = "Connection closed by authenticating user root 203.0.113.9 port 5000 [preauth]";
+        assert_eq!(feed(&mut tracker, &[probe, probe]), 0);
+        assert_eq!(feed(&mut tracker, &[probe]), 1);
+    }
+
+    #[test]
+    fn prune_forgets_addresses_that_went_quiet() {
+        let mut tracker = FailureTracker::new(Duration::from_secs(10), 5);
+        let t0 = Instant::now();
+        tracker.record(&event(REAL.parse().unwrap(), 1, Kind::Attempt), t0);
+        tracker.record(
+            &event(FORGED.parse().unwrap(), 1, Kind::Attempt),
+            t0 + Duration::from_secs(9),
+        );
+        tracker.prune(t0 + Duration::from_secs(15));
+        assert_eq!(tracker.history.len(), 1);
     }
 }

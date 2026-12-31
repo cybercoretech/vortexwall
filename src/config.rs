@@ -45,16 +45,22 @@ fn default_watch() -> Vec<WatchConfig> {
     }]
 }
 
+/// Where a config may live, most trusted first. The system-wide file wins so
+/// the service can be configured from a place only root can write. The current
+/// directory is deliberately not searched: running this as root inside
+/// someone else's folder must not pick up their settings.
+fn config_candidates(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut found = vec![PathBuf::from("/etc/vortexwall/config.toml")];
+    let config_home = xdg.or_else(|| home.map(|h| h.join(".config")));
+    found.extend(config_home.map(|c| c.join("vortexwall").join("config.toml")));
+    found
+}
+
 pub fn default_config_path() -> Option<PathBuf> {
-    let config_home = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .ok()?;
-    let candidates = [
-        config_home.join("vortexwall").join("config.toml"),
-        PathBuf::from("config.toml"),
-    ];
-    candidates.into_iter().find(|p| p.exists())
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    config_candidates(var("XDG_CONFIG_HOME"), var("HOME"))
+        .into_iter()
+        .find(|p| p.exists())
 }
 
 pub fn load(path: &std::path::Path) -> Result<AppConfig, String> {
@@ -125,5 +131,25 @@ mod tests {
         let mut cfg = valid_config();
         cfg.ban_secs = 0;
         assert!(validate(&cfg).is_err());
+    }
+
+    #[test]
+    fn system_config_wins_and_the_current_directory_is_never_read() {
+        let found = config_candidates(None, Some(PathBuf::from("/home/alice")));
+        assert_eq!(
+            found,
+            vec![
+                PathBuf::from("/etc/vortexwall/config.toml"),
+                PathBuf::from("/home/alice/.config/vortexwall/config.toml"),
+            ]
+        );
+    }
+
+    #[test]
+    fn system_config_is_found_without_a_home() {
+        assert_eq!(
+            config_candidates(None, None),
+            vec![PathBuf::from("/etc/vortexwall/config.toml")]
+        );
     }
 }
