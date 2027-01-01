@@ -3,9 +3,10 @@
 
 use crate::config::AppConfig;
 use crate::detector::{self, AuthEvent, FailureTracker, Kind};
+use crate::lifts::Lift;
 use crate::net::Net;
 use crate::state::{Record, State};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::net::IpAddr;
 
 const DAY: u64 = 86_400;
@@ -141,7 +142,7 @@ impl Engine {
 
         // An allowlisted address in the same IPv6 block must stay reachable,
         // so only the offender itself is banned then.
-        let net = if self.cfg.allowlist.iter().any(|net| net.overlaps(&block)) {
+        let net = if self.is_allowlisted(&block) {
             Net::host(event.ip)
         } else {
             block
@@ -179,6 +180,56 @@ impl Engine {
             evidence: ban.evidence.clone(),
         };
         self.state.offenders.insert(ban.net, record);
+    }
+
+    /// The bans that should be in the firewall, with the seconds each has left.
+    pub fn active_bans(&self, now: u64) -> Vec<(Net, u64)> {
+        let offenders = self.state.offenders.iter();
+        offenders
+            .filter(|(net, record)| {
+                record.until > now
+                    && !net.is_huge()
+                    && !detector::is_never_bannable(&net.first())
+                    && !self.is_allowlisted(net)
+                    && !self.is_trusted(net, now)
+            })
+            // Never longer than the ban was, in case the clock went back: some
+            // machines start up in the past until they have a network.
+            .map(|(net, r)| {
+                (
+                    *net,
+                    (r.until - now).min(r.until - r.banned_at.min(r.until)),
+                )
+            })
+            .filter(|(_, left)| *left > 0)
+            .collect()
+    }
+
+    /// Someone lifted these bans. They stay in the history, but are over.
+    pub fn forgive(&mut self, lifts: &[Lift]) {
+        for lift in lifts {
+            for (net, record) in &mut self.state.offenders {
+                // A ban from after the lift is a new one.
+                if record.banned_at <= lift.at && lift.net.is_none_or(|lifted| lifted == *net) {
+                    record.until = record.until.min(lift.at);
+                }
+            }
+        }
+    }
+
+    /// End every ban that nftables no longer lists: expired, or lifted with
+    /// `nft` itself.
+    pub fn keep_only(&mut self, listed: &[Net], now: u64) {
+        let listed: HashSet<&Net> = listed.iter().collect();
+        for (net, record) in &mut self.state.offenders {
+            if record.until > now && !listed.contains(net) {
+                record.until = now;
+            }
+        }
+    }
+
+    pub fn is_allowlisted(&self, net: &Net) -> bool {
+        self.cfg.allowlist.iter().any(|a| a.overlaps(net))
     }
 
     fn trust(&mut self, ip: IpAddr, when: u64) {

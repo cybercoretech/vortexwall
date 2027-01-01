@@ -60,3 +60,13 @@ fn block_groups_ipv6_but_never_ipv4() {
         net("198.51.100.7")
     );
 }
+
+#[test]
+fn a_block_covers_only_what_is_smaller_and_inside() {
+    let net = |s: &str| s.parse::<Net>().unwrap();
+    let block = net("2001:db8:1:2::/64");
+    assert!(block.covers(&net("2001:db8:1:2::5")));
+    assert!(!block.covers(&block));
+    assert!(!block.covers(&net("2001:db8:1:3::5")));
+    assert!(!net("2001:db8:1:2::5").covers(&block));
+}

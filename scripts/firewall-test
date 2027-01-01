@@ -14,6 +14,9 @@ if [[ $(readlink /proc/self/ns/net) == "$(readlink /proc/1/ns/net 2>/dev/null ||
 fi
 
 work=$(mktemp -d)
+mkdir "$work/state"
+# Also for the commands below: never the real history.
+export STATE_DIRECTORY="$work/state"
 daemon=
 trap '[[ -n $daemon ]] && kill "$daemon" 2>/dev/null; rm -r "$work"' EXIT
 
@@ -73,7 +76,7 @@ nft list table inet vortexwall | grep -q 'set blackhole6 ' && fail "old set left
 pass "upgrades a 0.1 table"
 
 # The daemon, fed by a stand-in for journalctl that plays back a file.
-mkdir "$work/bin" "$work/state"
+mkdir "$work/bin"
 cat >"$work/bin/journalctl" <<E
 #!/bin/sh
 case " \$* " in
@@ -87,8 +90,7 @@ echo 'threshold = 3' >"$work/config.toml"
 chmod 644 "$work/config.toml"
 
 start() {
-    PATH="$work/bin:$PATH" STATE_DIRECTORY="$work/state" \
-        "$bin" --config "$work/config.toml" >"$work/log" 2>&1 &
+    PATH="$work/bin:$PATH" "$bin" --config "$work/config.toml" >"$work/log" 2>&1 &
     daemon=$!
     logged "[guard] 1 address(es)"
 }
@@ -121,7 +123,7 @@ logged "[BANNED] 203.0.113.9 for 1h"
     fail "wiped table not rebuilt, got: $(bans)"
 pass "a wiped table is rebuilt with its bans"
 
-STATE_DIRECTORY="$work/state" "$bin" --why 203.0.113.9 | grep -q 'Failed password for root from 203.0.113.9' ||
+"$bin" --why 203.0.113.9 | grep -q 'Failed password for root from 203.0.113.9' ||
     fail "--why doesn't show the log lines"
 pass "--why shows the log lines"
 
@@ -157,6 +159,49 @@ cat "$work/state/state.tmp" >/dev/null
 logged "[BANNED] 203.0.113.10 for 1h"
 rm "$work/state/state.tmp"
 pass "a ban is saved before it is announced"
+
+# A reboot: the daemon stops, and the kernel forgets the table.
+stop() {
+    kill "$daemon"
+    wait "$daemon" 2>/dev/null || true
+    daemon=
+    : >"$work/journal"
+}
+fail_logins 203.0.113.13
+logged "[BANNED] 203.0.113.13 for 1h"
+stop
+"$bin" --unban 203.0.113.11 >/dev/null
+nft flush ruleset
+start
+logged "[bans] put back 3 from before"
+[[ $(bans | sort | tr '\n' ' ') == "203.0.113.10 203.0.113.13 203.0.113.9 " ]] || fail "wrong bans after a reboot: $(bans)"
+nft list set inet vortexwall blackhole | grep -oE '203.0.113.9 timeout (3h59m|4h)' | grep -q . ||
+    fail "the ban came back with the wrong time: $(nft list set inet vortexwall blackhole)"
+pass "bans survive a reboot, and one lifted while stopped stays lifted"
+
+# Restarting only the daemon leaves the table alone, so that is what counts.
+stop
+nft delete element inet vortexwall blackhole '{ 203.0.113.10, 203.0.113.13 }'
+echo 'allowlist = ["203.0.113.9"]' >>"$work/config.toml"
+start
+logged "[bans] lifted 203.0.113.9"
+sleep 0.5
+[[ $(bans) == "No IPs currently banned." ]] || fail "a lifted or allowlisted ban is still there: $(bans)"
+stop
+nft flush ruleset
+start
+sleep 0.5
+[[ $(bans) == "No IPs currently banned." ]] || fail "a ban lifted by hand came back after a reboot: $(bans)"
+pass "bans lifted by hand or by the allowlist don't come back"
+
+fail_logins 203.0.113.12
+logged "[BANNED] 203.0.113.12 for 1h"
+stop
+"$bin" --teardown >/dev/null
+start
+sleep 0.5
+[[ $(bans) == "No IPs currently banned." ]] || fail "--teardown didn't lift the bans for good: $(bans)"
+pass "--teardown lifts every ban for good"
 
 kill "$daemon"
 wait "$daemon" 2>/dev/null || true
