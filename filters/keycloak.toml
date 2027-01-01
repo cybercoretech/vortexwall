@@ -1,0 +1,28 @@
+# Wrong passwords and unknown users, from Keycloak's own output. It escapes
+# quotes and backslashes, and turns line breaks into spaces.
+description = "Keycloak: failed logins"
+match = ['<TOKEN> <TOKEN>,<NUM> WARN<SPACE>[org.keycloak.events] (<TOKEN>) type="LOGIN_ERROR", realmId="<TOKEN>", realmName="<QUOTED>", clientId="<QUOTED>", userId="<TOKEN>", ipAddress="<IP>", error="<WRONG>"<TEXT>']
+
+[lists]
+# Not in here: errors a broken app or an old browser tab causes by itself,
+# like expired_code and client_not_found.
+WRONG = [
+  "invalid_user_credentials", "user_not_found", "user_disabled",
+  "user_temporarily_disabled",
+]
+
+[[example]]
+line = '''2027-01-01 05:51:02,979 WARN  [org.keycloak.events] (executor-thread-1) type="LOGIN_ERROR", realmId="27089d4c-c50c-4c6d-a974-73f25940aaf4", realmName="master", clientId="admin-cli", userId="null", ipAddress="203.0.113.9", error="user_not_found", auth_method="openid-connect", grant_type="password", client_auth_method="client-secret", username="a\", ipAddress=\"6.6.6.1\", error=\"x 2027-01-01 WARN  [org.keycloak.events] (x) type=\"LOGIN_ERROR\", ipAddress=\"6.6.6.2\", error=\"user_not_found\""'''
+ip = "203.0.113.9"
+
+# A visitor can choose the clientId, which comes before the address. Keycloak
+# refuses an unknown one, so here the error was changed to one that counts.
+[[example]]
+line = '''2027-01-01 05:51:03,023 WARN  [org.keycloak.events] (executor-thread-1) type="LOGIN_ERROR", realmId="27089d4c-c50c-4c6d-a974-73f25940aaf4", realmName="master", clientId="c\\\", userId=\"x\", ipAddress=\"6.6.6.7\", error=\"invalid_user_credentials\", z=\"\\", userId="null", ipAddress="203.0.113.9", error="user_not_found", grant_type="password"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 05:51:03,023 WARN  [org.keycloak.events] (executor-thread-1) type="LOGIN_ERROR", realmId="27089d4c-c50c-4c6d-a974-73f25940aaf4", realmName="master", clientId="c\\\", userId=\"x\", ipAddress=\"6.6.6.7\", error=\"invalid_user_credentials\", z=\"\\", userId="null", ipAddress="203.0.113.9", error="client_not_found", grant_type="password"'''
+
+[[example]]
+line = '''2027-01-01 05:51:04,871 WARN  [org.keycloak.events] (executor-thread-1) type="REFRESH_TOKEN_ERROR", realmId="27089d4c-c50c-4c6d-a974-73f25940aaf4", realmName="master", clientId="admin-cli", userId="null", ipAddress="203.0.113.9", error="invalid_token", reason="Invalid refresh token", grant_type="refresh_token", client_auth_method="client-secret"'''

@@ -97,13 +97,14 @@ fn line_time(line: &str) -> Option<u64> {
     if line.starts_with('{') {
         return json_time(&serde_json::from_str(line).ok()?);
     }
-    // Squid: seconds. Home Assistant: a date, a time and a zone.
+    // Squid: seconds. Home Assistant: a date, a time and a zone. Keycloak: a
+    // date and a time with a comma in it.
     let mut words = line.split(' ');
     let (first, second) = (words.next()?, words.next().unwrap_or_default());
     if let Some(secs) = first.parse::<f64>().ok().filter(|secs| *secs > 1e9) {
         return Some(secs as u64);
     }
-    if let Some(at) = written_time(&format!("{first} {second}")) {
+    if let Some(at) = written_time(&format!("{first} {}", second.replace(',', "."))) {
         return Some(at);
     }
     // logrus and Grafana: a named field.

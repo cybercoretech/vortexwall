@@ -1,0 +1,50 @@
+# The same for Nginx Proxy Manager, which has a log format of its own: one for
+# proxy hosts, and one without the app's status for hosts that don't exist.
+description = "Bots probing a website behind Nginx Proxy Manager"
+match = [
+  '[<TOKEN> <TOKEN>] <TOKEN> <TOKEN> <REFUSED> - <TOKEN> <TOKEN> <TOKEN> "<PROBE><QUOTED>" [Client <IP>] [Length <TEXT>',
+  '[<TOKEN> <TOKEN>] <TOKEN> <TOKEN> <REFUSED> - <TOKEN> <TOKEN> <TOKEN> "/<TOKEN><PROBE><QUOTED>" [Client <IP>] [Length <TEXT>',
+  '[<TOKEN> <TOKEN>] <REFUSED> - <TOKEN> <TOKEN> <TOKEN> "<PROBE><QUOTED>" [Client <IP>] [Length <TEXT>',
+  '[<TOKEN> <TOKEN>] <REFUSED> - <TOKEN> <TOKEN> <TOKEN> "/<TOKEN><PROBE><QUOTED>" [Client <IP>] [Length <TEXT>',
+]
+# See web-scanner.toml. The log has the page a request came from, but only if
+# that page doesn't hide itself.
+ignore = ['[<TEXT> [Client <IP>] <TEXT> "http<QUOTED>"']
+
+[lists]
+REFUSED = ["400", "403", "404", "410", "444"]
+PROBE = [
+  "/.env", "/.git/", "/.svn/", "/.hg/",
+  "/.aws/", "/.ssh/", "/.kube/", "/.docker/",
+  "/.vscode/", "/.htpasswd", "/.npmrc", "/.netrc",
+  "/.bash_history", "/.DS_Store", "/wp-login.php", "/wp-admin/",
+  "/wp-config", "/wp-includes/wlwmanifest.xml", "/xmlrpc.php", "/phpmyadmin/",
+  "/phpMyAdmin/", "/pma/", "/adminer.php", "/phpinfo.php",
+  "/eval-stdin.php", "/vendor/phpunit/", "/shell.php", "/actuator/",
+  "/_ignition/", "/telescope/requests", "/solr/admin/", "/manager/html",
+  "/geoserver/web", "/console/login/LoginForm.jsp", "/cgi-bin/.", "/cgi-bin/luci",
+  "/boaform/", "/GponForm/", "/HNAP1", "/SDK/webLanguage",
+  "/etc/passwd", "/backup.sql", "/dump.sql", "/database.sql",
+]
+
+[[example]]
+line = '''[01/Jan/2027:05:55:39 +0000] - 404 404 - GET http app.test "/.env?x\x22[Client" [Client 203.0.113.9] [Length 52] [Gzip -] [Sent-to 127.0.0.1] "-" "-"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''[01/Jan/2027:05:55:39 +0000] - 404 404 - GET http app.test "/blog/.env?\x22" [Client 203.0.113.9] [Length 57] [Gzip -] [Sent-to 127.0.0.1] "-" "-"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''[01/Jan/2027:05:55:39 +0000] 404 - GET http nope.test "/.env?\x22" [Client 203.0.113.9] [Length 150] [Gzip -] "-" "-"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''[01/Jan/2027:05:55:39 +0000] 404 - GET http nope.test "/blog/.env?\x22" [Client 203.0.113.9] [Length 150] [Gzip -] "-" "-"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''[01/Jan/2027:05:55:39 +0000] - 404 404 - GET http app.test "/wp-login.php" [Client 203.0.113.9] [Length 60] [Gzip -] [Sent-to 127.0.0.1] "curl/8.24.0" "https://evil.example/"'''
+
+[[example]]
+line = '''[01/Jan/2027:05:55:39 +0000] - 200 200 - GET http app.test "/wp-login.php" [Client 203.0.113.9] [Length 60] [Gzip -] [Sent-to 127.0.0.1] "curl/8.24.0" "-"'''

@@ -1,0 +1,35 @@
+# The same with KC_LOG_CONSOLE_OUTPUT=json.
+description = "Keycloak: failed logins"
+format = "json"
+
+[[match]]
+loggerName = "org.keycloak.events"
+message = 'type="LOGIN_ERROR", realmId="<TOKEN>", realmName="<QUOTED>", clientId="<QUOTED>", userId="<TOKEN>", ipAddress="<IP>", error="<WRONG>"<TEXT>'
+
+[lists]
+# Not in here: errors a broken app or an old browser tab causes by itself,
+# like expired_code and client_not_found.
+WRONG = [
+  "invalid_user_credentials", "user_not_found", "user_disabled",
+  "user_temporarily_disabled",
+]
+
+[[example]]
+line = '''{"timestamp":"2027-01-01T06:01:02.747489774Z","sequence":3120,"loggerClassName":"org.jboss.logging.Logger","loggerName":"org.keycloak.events","level":"WARN","message":"type=\"LOGIN_ERROR\", realmId=\"45f606ee-00ee-4ee6-9635-516d2064e628\", realmName=\"master\", clientId=\"admin-cli\", userId=\"null\", ipAddress=\"203.0.113.9\", error=\"user_not_found\", auth_method=\"openid-connect\", grant_type=\"password\", client_auth_method=\"client-secret\", username=\"a\\\", ipAddress=\\\"6.6.6.1\\\", error=\\\"x\"","threadName":"executor-thread-1","threadId":25,"mdc":{},"ndc":"","hostName":"4a3cc5b7d00a","processName":"/usr/lib/jvm/java-21-openjdk-21.0.13.1.2-1.2.el9.x86_64/bin/java","processId":1,"service.name":"keycloak"}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"timestamp":"2027-01-01T06:01:03.015919252Z","sequence":3121,"loggerClassName":"org.jboss.logging.Logger","loggerName":"org.keycloak.events","level":"WARN","message":"type=\"LOGIN_ERROR\", realmId=\"45f606ee-00ee-4ee6-9635-516d2064e628\", realmName=\"master\", clientId=\"admin-cli\", userId=\"null\", ipAddress=\"203.0.113.9\", error=\"user_not_found\", auth_method=\"openid-connect\", grant_type=\"password\", client_auth_method=\"client-secret\", username=\"z\\\\\\\", ipAddress=\\\"6.6.6.2\"","threadName":"executor-thread-1","threadId":25,"mdc":{},"ndc":"","hostName":"4a3cc5b7d00a","processName":"/usr/lib/jvm/java-21-openjdk-21.0.13.1.2-1.2.el9.x86_64/bin/java","processId":1,"service.name":"keycloak"}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"timestamp":"2027-01-01T06:01:03.459281229Z","sequence":3122,"loggerClassName":"org.jboss.logging.Logger","loggerName":"org.keycloak.events","level":"WARN","message":"type=\"REFRESH_TOKEN_ERROR\", realmId=\"45f606ee-00ee-4ee6-9635-516d2064e628\", realmName=\"master\", clientId=\"admin-cli\", userId=\"null\", ipAddress=\"203.0.113.9\", error=\"invalid_token\", reason=\"Invalid refresh token\", grant_type=\"refresh_token\", client_auth_method=\"client-secret\"","threadName":"executor-thread-1","threadId":25,"mdc":{},"ndc":"","hostName":"4a3cc5b7d00a","processName":"/usr/lib/jvm/java-21-openjdk-21.0.13.1.2-1.2.el9.x86_64/bin/java","processId":1,"service.name":"keycloak"}'''
+
+[[example]]
+line = '''{"timestamp":"2027-01-01T06:01:58.600213781Z","sequence":3123,"loggerClassName":"org.jboss.logging.Logger","loggerName":"org.keycloak.events","level":"WARN","message":"type=\"LOGIN_ERROR\", realmId=\"45f606ee-00ee-4ee6-9635-516d2064e628\", realmName=\"master\", clientId=\"c\\\", userId=\\\"x\\\", ipAddress=\\\"6.6.6.7\\\", error=\\\"user_not_found\\\", z=\\\"\", userId=\"null\", ipAddress=\"203.0.113.9\", error=\"client_not_found\", grant_type=\"password\"","threadName":"executor-thread-1","threadId":25,"mdc":{},"ndc":"","hostName":"4a3cc5b7d00a","processName":"/usr/lib/jvm/java-21-openjdk-21.0.13.1.2-1.2.el9.x86_64/bin/java","processId":1,"service.name":"keycloak"}'''
+
+# A visitor can choose the clientId. Keycloak refuses an unknown one, so here
+# the error was changed to one that counts.
+[[example]]
+line = '''{"timestamp":"2027-01-01T06:01:58.600213781Z","sequence":3123,"loggerClassName":"org.jboss.logging.Logger","loggerName":"org.keycloak.events","level":"WARN","message":"type=\"LOGIN_ERROR\", realmId=\"45f606ee-00ee-4ee6-9635-516d2064e628\", realmName=\"master\", clientId=\"c\\\", userId=\\\"x\\\", ipAddress=\\\"6.6.6.7\\\", error=\\\"user_not_found\\\", z=\\\"\", userId=\"null\", ipAddress=\"203.0.113.9\", error=\"user_not_found\", grant_type=\"password\"","threadName":"executor-thread-1","threadId":25,"mdc":{},"ndc":"","hostName":"4a3cc5b7d00a","processName":"/usr/lib/jvm/java-21-openjdk-21.0.13.1.2-1.2.el9.x86_64/bin/java","processId":1,"service.name":"keycloak"}'''
+ip = "203.0.113.9"

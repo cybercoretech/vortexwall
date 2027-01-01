@@ -1,0 +1,13 @@
+# Failed logins on GitLab's web page, from application_json.log. Git over HTTPS
+# and the API aren't in there.
+description = "GitLab: failed logins on the web page"
+format = "json"
+match = [{ message = "Failed Login: username=<TEXT> ip=<IP>" }]
+
+[[example]]
+line = '''{"severity":"INFO","time":"2027-01-01T05:57:16.077Z","correlation_id":"01MB7X5TKXK660YV76275WAEB2","meta.client_type":"api","meta.caller_id":"SessionsController#create","meta.feature_category":"system_access","meta.organization_id":1,"meta.remote_ip":"203.0.113.9","meta.client_id":"ip/203.0.113.9","message":"Failed Login: username=x ip=6.6.6.2\nFailed Login: username=y ip=6.6.6.3 ip=203.0.113.9"}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"severity":"INFO","time":"2027-01-01T05:57:16.337Z","correlation_id":"01MB7X5TR5GZ7TWD7VJQB328BX","meta.client_type":"api","meta.caller_id":"SessionsController#create","meta.feature_category":"system_access","meta.organization_id":1,"meta.remote_ip":"203.0.113.9","meta.client_id":"ip/203.0.113.9","message":"Failed Login: username=a\",\"message\":\"Failed Login: username=y ip=6.6.6.4 ip=203.0.113.9"}'''
+ip = "203.0.113.9"

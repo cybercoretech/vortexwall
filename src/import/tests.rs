@@ -145,9 +145,13 @@ fn jails_people_write_for_popular_apps_are_recognised() {
         ("authelia", "authelia.log"),
         ("gitea", "gitea.log"),
         ("grafana", "grafana.log"),
+        ("gitlab", "production.log"),
         ("hass", "home-assistant.log"),
         ("jellyfin", "log_20270101.log"),
+        ("keycloak", "keycloak.log"),
         ("nextcloud", "nextcloud.log"),
+        ("npm", "proxy-host-2_access.log"),
+        ("proxmox", "daemon.log"),
         ("squid", "access.log"),
     ] {
         local += &format!("[{jail}]\nenabled = true\nlogpath = /srv/{file}\n");
@@ -161,12 +165,17 @@ fn jails_people_write_for_popular_apps_are_recognised() {
             ("/srv/grafana.log".to_string(), "grafana"),
             ("/srv/home-assistant.log".to_string(), "home-assistant"),
             ("/srv/nextcloud.log".to_string(), "nextcloud"),
+            (
+                "/srv/proxy-host-2_access.log".to_string(),
+                "nginx-proxy-manager"
+            ),
+            ("pvedaemon".to_string(), "proxmox"),
             ("/srv/access.log".to_string(), "squid"),
         ]
     );
     // These need another log than fail2ban read.
     let skipped: Vec<&str> = import.skipped.iter().map(|(j, _)| j.as_str()).collect();
-    assert_eq!(skipped, vec!["gitea", "jellyfin"]);
+    assert_eq!(skipped, vec!["gitea", "gitlab", "jellyfin", "keycloak"]);
     for (jail, why) in &import.skipped {
         assert!(why.contains("docs/apps.md"), "{jail}: {why}");
     }

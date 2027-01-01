@@ -75,7 +75,7 @@ Something wrong or out of date? [Open an issue](https://github.com/cybercoretech
 | **Your own rules** | Plain text, tested against forged lines | Regular expressions | Regular expressions | YAML and patterns | Your own parser program |
 | **Longer bans for repeat offenders** | Yes | Setting | Yes | Setting | Yes |
 | **Shared blocklists** | Optional, download only, and any list of your own | Can report bans to others | Planned | Yes, and shares the attacks you see unless you opt out | Not built in |
-| **Programs it can watch** | 19 | About 100 | 88 | Large online hub | SSH, mail, FTP, web and more |
+| **Programs it can watch** | 23 | About 100 | 88 | Large online hub | SSH, mail, FTP, web and more |
 | **Active bans after a reboot** | Restored | Restored | Restored | Restored | Only permanent ones |
 | **Ban notifications** | Email, ntfy, Discord, Slack, Telegram, Gotify, webhook | Email and many more | Webhook | Slack, email and more | No |
 | **Runs on** | Linux with nftables and systemd | Linux, BSD, macOS | Linux with systemd | Linux, FreeBSD, Windows, Kubernetes | Linux, BSD, macOS |
@@ -181,17 +181,21 @@ filter = "nginx"
 | `nginx`, `apache` | `file`: the access log, default format | Failed HTTP basic auth |
 | `caddy` | `file`: an access log, or `service = "caddy"` if it logs there | Failed `basic_auth`. Caddy 2.7 or newer |
 | `traefik` | `file`: the access log, with `accessLog.format: json` | Failed `basicAuth`. The text format isn't supported, because it can be forged |
+| `nginx-proxy-manager` | `file`: the log of a proxy host | Failed logins for an access list |
 | `postfix` | `service = "postfix"` (Debian: `"postfix@-"`) | Failed SMTP logins |
 | `dovecot` | `service = "dovecot"` | Failed IMAP, POP3 and ManageSieve logins |
+| `proxmox` | `service = "pvedaemon"` | Failed logins to Proxmox VE |
 | `squid` | `file`: the access log | Failed proxy logins |
 | `vaultwarden` | `file`: Vaultwarden's `LOG_FILE` | Failed logins, admin tokens and 2FA codes |
 | `authelia` | `container` or `file` | Failed passwords and second factors |
 | `authentik` | `container`: the server | Failed logins |
 | `gitea`, `forgejo` | `file`: the access log, once turned on | Failed logins on the web page |
+| `gitlab` | `file`: `application_json.log` | Failed logins on the web page |
 | `grafana` | `file` or `container` | Failed logins |
 | `home-assistant` | `file`: `home-assistant.log` | Failed logins |
 | `immich` | `container`: the server | Failed logins |
 | `jellyfin` | `file`: an extra JSON log | Failed logins |
+| `keycloak` | `container` or `service` | Failed logins |
 | `nextcloud` | `file`: `nextcloud.log` | Failed logins |
 | `wordpress` | `file`: the web server's access log | Failed logins on `wp-login.php` |
 | `web-scanner` | `file`: any web server's access log | Bots trying `/.env`, `/wp-login.php` and the like, see below |
@@ -290,6 +294,7 @@ line = 'login ok for "bob" from 203.0.113.9'
 | `<NUM>` | Digits |
 | `<TOKEN>` | One word the program itself writes: letters, digits and `. _ : / + = -` |
 | `<SPACE>` | One or more spaces |
+| `<QUOTED>` | Anything between quotes, if the program writes a quote inside it as `\"` or `\x22`. One of your examples has to show that it does |
 | `<TEXT>` | Anything. **Use it for whatever a visitor can choose**, like a username |
 
 **For a choice of words,** make a list with a name in capital letters. Here

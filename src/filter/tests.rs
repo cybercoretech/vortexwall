@@ -383,3 +383,51 @@ fn a_page_cannot_get_its_visitors_banned_for_probing() {
         assert_eq!(filter.parse(&visitor), None, "{visitor}");
     }
 }
+
+#[test]
+fn quoted_text_needs_proof_that_the_program_escapes_quotes() {
+    let filter = |example: &str| {
+        let toml = format!(
+            "description = 'x'\nmatch = ['user=\"<QUOTED>\" ip=<IP> agent=\"<QUOTED>\"']\n[[example]]\nline = '''{example}'''\nip = '203.0.113.9'\n"
+        );
+        Filter::load("mine", &toml)
+    };
+    let err = filter(r#"user="bob" ip=203.0.113.9 agent="x""#)
+        .map(|_| ())
+        .unwrap_err();
+    assert!(err.contains("escape"), "{err}");
+
+    for proof in [
+        r#"user="a\" b" ip=203.0.113.9 agent="x""#,
+        r#"user="a\x22 b" ip=203.0.113.9 agent="x""#,
+    ] {
+        let filter = filter(proof).unwrap();
+        // What an attacker types stays inside its quotes, and can't hide the
+        // real address either.
+        let line =
+            r#"user="a\" ip=6.6.6.6 agent=\"" ip=203.0.113.7 agent="\" ip=6.6.6.5 agent=\"""#;
+        assert_eq!(filter.parse(line), "203.0.113.7".parse().ok());
+        assert_eq!(
+            filter.parse(r#"user="a" b" ip=203.0.113.7 agent="x""#),
+            None
+        );
+    }
+
+    // Without quotes around it, escaping doesn't help.
+    let toml = "description = 'x'\nmatch = ['user=<QUOTED> ip=<IP><TEXT>']\n[[example]]\nline = '''user=a\\\"b ip=203.0.113.9 x'''\nip = '203.0.113.9'\n";
+    let err = Filter::load("mine", toml).map(|_| ()).unwrap_err();
+    assert!(err.contains("could fool"), "{err}");
+}
+
+#[test]
+fn an_ipv4_address_written_as_ipv6_counts_as_ipv4() {
+    let real = "203.0.113.9".parse().ok();
+    let proxmox = find("proxmox", Path::new("/nonexistent"), false).unwrap();
+    let line = "authentication failure; rhost=::ffff:203.0.113.9 user=root@pam msg=x";
+    assert_eq!(proxmox.parse(line), real);
+    let json = Filter::load(
+        "mine",
+        "description = 'x'\nformat = 'json'\nip = 'from'\nmatch = [{ ok = false }]\n[[example]]\nline = '''{\"ok\":false,\"from\":\"::ffff:203.0.113.9\"}'''\nip = '203.0.113.9'\n",
+    );
+    assert_eq!(json.map(|_| ()), Ok(()));
+}
