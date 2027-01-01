@@ -1,0 +1,21 @@
+# Failed logins, from vsftpd's own log or the journal. The line always ends
+# with the real address, and vsftpd replaces line breaks in a username.
+description = "vsftpd: failed logins"
+match = [
+  '<TOKEN> <TOKEN><SPACE><NUM> <TOKEN> <NUM> [pid <NUM>] [<TEXT>] FAIL LOGIN: Client "<IP>"',
+  '[<TEXT>] FAIL LOGIN: Client "<IP>"',
+]
+
+[[example]]
+line = '''Fri Jan  1 06:12:45 2027 [pid 598] [x] FAIL LOGIN: Client "6.6.6.1"] FAIL LOGIN: Client "::ffff:203.0.113.9"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''[x] FAIL LOGIN: Client "6.6.6.1"] FAIL LOGIN: Client "::ffff:203.0.113.9"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''Fri Jan  1 06:12:45 2027 [pid 598] [bob] OK LOGIN: Client "::ffff:203.0.113.9"'''
+
+[[example]]
+line = '''Fri Jan  1 06:12:45 2027 [pid 598] CONNECT: Client "::ffff:203.0.113.9"'''

@@ -1,0 +1,42 @@
+# Failed logins, from ProFTPD's SystemLog or the journal. The address comes
+# before the username.
+description = "ProFTPD: failed logins"
+match = [
+  '<TOKEN> <TOKEN>,<NUM> <TOKEN> proftpd[<NUM>] <TOKEN> (<TOKEN>[<IP>]): USER <TEXT>: no such user found from <TEXT>',
+  '<TOKEN> <TOKEN>,<NUM> <TOKEN> proftpd[<NUM>] <TOKEN> (<TOKEN>[<IP>]): USER <TEXT> (Login failed): <TEXT>',
+  '<TOKEN> <TOKEN>,<NUM> <TOKEN> proftpd[<NUM>] <TOKEN> (<TOKEN>[<IP>]): SECURITY VIOLATION: Root login attempted',
+  '<TOKEN> (<TOKEN>[<IP>]) - USER <TEXT>: no such user found from <TEXT>',
+  '<TOKEN> (<TOKEN>[<IP>]) - USER <TEXT> (Login failed): <TEXT>',
+  '<TOKEN> (<TOKEN>[<IP>]) - SECURITY VIOLATION: Root login attempted',
+]
+
+[[example]]
+line = '''2027-01-01 06:12:37,576 ftp proftpd[1538] ftp (client.example.com[203.0.113.9]): USER nix: no such user found from x [6.6.6.9]: no such user found from client.example.com [203.0.113.9] to ::ffff:198.51.100.1:21'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:37,576 ftp proftpd[1538] ftp (client.example.com[203.0.113.9]): USER bob (Login failed): Incorrect password'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:37,576 ftp proftpd[1538] ftp (client.example.com[203.0.113.9]): SECURITY VIOLATION: Root login attempted'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''ftp (client.example.com[203.0.113.9]) - USER nix: no such user found from x [6.6.6.9]: no such user found from client.example.com [203.0.113.9] to ::ffff:198.51.100.1:21'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''ftp (client.example.com[203.0.113.9]) - USER bob (Login failed): Incorrect password'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''ftp (client.example.com[203.0.113.9]) - SECURITY VIOLATION: Root login attempted'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:37,576 ftp proftpd[1538] ftp (client.example.com[203.0.113.9]): USER x (evil[6.6.6.5]): USER y (Login failed): Incorrect password: no such user found from client.example.com [203.0.113.9] to ::ffff:198.51.100.1:21'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:37,576 ftp proftpd[1538] ftp (client.example.com[203.0.113.9]): mod_cap/1.1: attempt to configure capabilities failed, reverting to normal operation'''

@@ -107,6 +107,11 @@ fn line_time(line: &str) -> Option<u64> {
     if let Some(at) = written_time(&format!("{first} {}", second.replace(',', "."))) {
         return Some(at);
     }
+    // vsftpd: Fri Jan  1 06:12:45 2027.
+    let vsftpd = line.split(" [pid ").next().unwrap_or_default();
+    if let Ok(at) = civil::DateTime::strptime("%a %b %e %H:%M:%S %Y", vsftpd) {
+        return local_time(at);
+    }
     // logrus and Grafana: a named field.
     let named = line.strip_prefix("time=\"").or_else(|| {
         let (_, rest) = line.split_once(" t=")?;
@@ -130,13 +135,15 @@ fn written_time(text: &str) -> Option<u64> {
     let at = match Timestamp::strptime("%Y-%m-%d %H:%M:%S%.f%:z", text) {
         Ok(at) => at,
         Err(_) => {
-            let local = civil::DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", text).ok()?;
-            local
-                .to_zoned_datetime(TimeZone::system())
-                .ok()?
-                .timestamp()
+            return local_time(civil::DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", text).ok()?);
         }
     };
+    at.as_second().try_into().ok()
+}
+
+/// A time without a zone is in the zone of this computer.
+fn local_time(at: civil::DateTime) -> Option<u64> {
+    let at = at.to_zoned_datetime(TimeZone::system()).ok()?.timestamp();
     at.as_second().try_into().ok()
 }
 

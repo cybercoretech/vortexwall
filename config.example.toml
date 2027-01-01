@@ -35,10 +35,11 @@ blocklists = []
 service = "sshd"    # systemd unit whose journal is watched ("ssh" on Debian/Ubuntu)
 
 # More logs to watch, as a service, a file or a container. Built-in filters:
-# apache, authelia, authentik, caddy, dovecot, forgejo, gitea, gitlab, grafana,
-# home-assistant, immich, jellyfin, keycloak, nextcloud, nginx,
-# nginx-proxy-manager, postfix, proxmox, squid, traefik, vaultwarden,
-# web-scanner (bots probing a website), wordpress. What each one needs:
+# apache, authelia, authentik, caddy, dovecot, exim, forgejo, gitea, gitlab,
+# grafana, home-assistant, immich, jellyfin, keycloak, nextcloud, nginx,
+# nginx-proxy-manager, postfix, proftpd, proxmox, roundcube, squid, traefik,
+# vaultwarden, vsftpd, web-scanner (bots probing a website), wordpress. What
+# each one needs:
 # https://github.com/cybercoretech/vortexwall/blob/main/docs/apps.md
 # [[watch]]
 # file = "/var/log/nginx/access.log"

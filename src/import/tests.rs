@@ -143,6 +143,8 @@ fn jails_people_write_for_popular_apps_are_recognised() {
     let mut local = String::new();
     for (jail, file) in [
         ("authelia", "authelia.log"),
+        ("exim", "mainlog"),
+        ("exim-spam", "mainlog"),
         ("gitea", "gitea.log"),
         ("grafana", "grafana.log"),
         ("gitlab", "production.log"),
@@ -151,8 +153,11 @@ fn jails_people_write_for_popular_apps_are_recognised() {
         ("keycloak", "keycloak.log"),
         ("nextcloud", "nextcloud.log"),
         ("npm", "proxy-host-2_access.log"),
+        ("proftpd", "proftpd.log"),
         ("proxmox", "daemon.log"),
+        ("roundcube-auth", "errors.log"),
         ("squid", "access.log"),
+        ("vsftpd", "vsftpd.log"),
     ] {
         local += &format!("[{jail}]\nenabled = true\nlogpath = /srv/{file}\n");
     }
@@ -162,6 +167,7 @@ fn jails_people_write_for_popular_apps_are_recognised() {
         watched(&cfg),
         vec![
             ("/srv/authelia.log".to_string(), "authelia"),
+            ("/srv/mainlog".to_string(), "exim"),
             ("/srv/grafana.log".to_string(), "grafana"),
             ("/srv/home-assistant.log".to_string(), "home-assistant"),
             ("/srv/nextcloud.log".to_string(), "nextcloud"),
@@ -169,14 +175,26 @@ fn jails_people_write_for_popular_apps_are_recognised() {
                 "/srv/proxy-host-2_access.log".to_string(),
                 "nginx-proxy-manager"
             ),
+            ("/srv/proftpd.log".to_string(), "proftpd"),
             ("pvedaemon".to_string(), "proxmox"),
             ("/srv/access.log".to_string(), "squid"),
+            ("/srv/vsftpd.log".to_string(), "vsftpd"),
         ]
     );
     // These need another log than fail2ban read.
     let skipped: Vec<&str> = import.skipped.iter().map(|(j, _)| j.as_str()).collect();
-    assert_eq!(skipped, vec!["gitea", "gitlab", "jellyfin", "keycloak"]);
-    for (jail, why) in &import.skipped {
+    assert_eq!(
+        skipped,
+        vec![
+            "exim-spam",
+            "gitea",
+            "gitlab",
+            "jellyfin",
+            "keycloak",
+            "roundcube-auth"
+        ]
+    );
+    for (jail, why) in import.skipped.iter().filter(|(j, _)| j != "exim-spam") {
         assert!(why.contains("docs/apps.md"), "{jail}: {why}");
     }
     let check = import.check.join("\n");

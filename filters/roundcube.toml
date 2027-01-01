@@ -1,0 +1,31 @@
+# Failed logins, from userlogins.log. Only lines with a session id, like
+# <ba991d8d>, count.
+#
+# If the request has proxy headers, they follow the address and can say
+# anything. Only plain usernames count then, so it's clear where they end.
+description = "Roundcube: failed logins"
+match = [
+  '[<TOKEN> <TOKEN> <TOKEN>]: <<TOKEN>> Failed login for <TEXT> from <IP> in session <TOKEN> (error: 0)',
+  '[<TOKEN> <TOKEN> <TOKEN>]: <<TOKEN>> Failed login for <TOKEN> from <IP> (X-<TEXT>) in session <TOKEN> (error: 0)',
+  '[<TOKEN> <TOKEN> <TOKEN>]: <<TOKEN>> Failed login for <TOKEN>@<TOKEN> from <IP> (X-<TEXT>) in session <TOKEN> (error: 0)',
+]
+
+[[example]]
+line = '''[01-Jan-2027 06:12:46 +0000]: <ba991d8d> Failed login for x from 6.6.6.1 in session abc (error: 0) from 203.0.113.9 in session ba991d8d7e2c30a0 (error: 0)'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''[01-Jan-2027 06:12:46 +0000]: <ba991d8d> Failed login for hdr from 203.0.113.9 (X-Forwarded-For: 6.6.6.4 in session a (error: 0)) in session ba991d8d7e2c30a0 (error: 0)'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''[01-Jan-2027 06:12:46 +0000]: <ba991d8d> Failed login for bob@example.com from 203.0.113.9 (X-Real-IP: x from 6.6.6.9 (X-y) in session ba991d8d7e2c30a0 (error: 0)'''
+ip = "203.0.113.9"
+
+# No session id.
+[[example]]
+line = '''[01-Jan-2027 00:00:00 +0000]:  Failed login for y from 6.6.6.7 in session abc (error: 0) from 203.0.113.9 in session ba991d8d7e2c30a0 (error: 0)'''
+
+# The mail server was down.
+[[example]]
+line = '''[01-Jan-2027 06:12:46 +0000]: <ba991d8d> Failed login for bob from 203.0.113.9 in session ba991d8d7e2c30a0 (error: -2)'''

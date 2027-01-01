@@ -69,6 +69,12 @@ const BUILT_IN: &[BuiltIn] = &[
         login_page: None,
     },
     BuiltIn {
+        name: "exim",
+        source: r#"file = "/var/log/exim4/mainlog""#,
+        files: &[include_str!("../filters/exim.toml")],
+        login_page: None,
+    },
+    BuiltIn {
         name: "forgejo",
         source: r#"file = "/srv/forgejo/gitea/log/access.log""#,
         files: LOGIN_PAGE,
@@ -150,9 +156,21 @@ const BUILT_IN: &[BuiltIn] = &[
         login_page: None,
     },
     BuiltIn {
+        name: "proftpd",
+        source: r#"file = "/var/log/proftpd/proftpd.log""#,
+        files: &[include_str!("../filters/proftpd.toml")],
+        login_page: None,
+    },
+    BuiltIn {
         name: "proxmox",
         source: r#"service = "pvedaemon""#,
         files: &[include_str!("../filters/proxmox.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "roundcube",
+        source: r#"file = "/var/log/roundcube/userlogins.log""#,
+        files: &[include_str!("../filters/roundcube.toml")],
         login_page: None,
     },
     BuiltIn {
@@ -171,6 +189,12 @@ const BUILT_IN: &[BuiltIn] = &[
         name: "vaultwarden",
         source: r#"file = "/srv/vaultwarden/vaultwarden.log""#,
         files: &[include_str!("../filters/vaultwarden.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "vsftpd",
+        source: r#"file = "/var/log/vsftpd.log""#,
+        files: &[include_str!("../filters/vsftpd.toml")],
         login_page: None,
     },
     BuiltIn {
