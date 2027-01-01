@@ -54,6 +54,7 @@
       <a href="#services">Services</a>
       <a href="#terminal">Terminal</a>
       <a href="#safety">Safety</a>
+      <a href="#compare">Compare</a>
       <a href="#install">Install</a>
       <a data-cybercore-master-docs href="https://cybercoretech.github.io/cybercore/docs.html">MASTER DOCS ↗</a>
       <a href="https://github.com/cybercoretech/vortexwall" target="_blank" rel="noopener">GitHub ↗<span class="sr"> (opens in a new tab)</span></a>
@@ -232,9 +233,41 @@
       </div>
     </section>
 
+    <section class="slab course" id="compare" aria-labelledby="compare-h">
+      <div class="head">
+        <p class="kicker">// 06 · the alternatives</p>
+        <h2 id="compare-h">Is it the right one for you?</h2>
+        <p>VortexWall is young and does less than some of these. What it does better is keep you from banning yourself, and show you what would happen before it does.</p>
+      </div>
+      <div class="versus" tabindex="0" role="region" aria-label="Comparison table">
+        <table>
+          <thead><tr><td></td><th scope="col">VortexWall</th><th scope="col"><a href="https://github.com/fail2ban/fail2ban" target="_blank" rel="noopener">fail2ban<span class="sr"> (opens in a new tab)</span></a></th><th scope="col"><a href="https://github.com/aejimmi/fail2ban-rs" target="_blank" rel="noopener">fail2ban-rs<span class="sr"> (opens in a new tab)</span></a></th><th scope="col"><a href="https://docs.crowdsec.net" target="_blank" rel="noopener">CrowdSec<span class="sr"> (opens in a new tab)</span></a></th><th scope="col"><a href="https://bitbucket.org/sshguard/sshguard" target="_blank" rel="noopener">SSHGuard<span class="sr"> (opens in a new tab)</span></a></th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Spares an address that logged in recently</th><td>Yes</td><td>Not built in</td><td>Not built in</td><td>Not built in</td><td>Not built in</td></tr>
+            <tr><th scope="row">Private networks</th><td>Never banned</td><td>You list them</td><td>You list them</td><td>Add-on (IPv4)</td><td>You list them</td></tr>
+            <tr><th scope="row">Hopping within an IPv6 block</th><td>Banned as one</td><td>Each address separately</td><td>Each address separately</td><td>Add-on</td><td>Setting</td></tr>
+            <tr><th scope="row">Trying it without banning</th><td>Watch-only, self-undoing trial, replay</td><td>Test a filter on a log</td><td>Analyze a log</td><td>Simulation, replay</td><td>Backend that blocks nothing</td></tr>
+            <tr><th scope="row">Your own rules</th><td>Plain text, tested against forged lines</td><td>Regular expressions</td><td>Regular expressions</td><td>YAML and patterns</td><td>Your own parser</td></tr>
+            <tr><th scope="row">Log formats included</th><td>5</td><td>About 100</td><td>88</td><td>Large online hub</td><td>SSH, mail, FTP, web and more</td></tr>
+            <tr><th scope="row">Active bans after a reboot</th><td>Forgotten for now</td><td>Restored</td><td>Restored</td><td>Restored</td><td>Only permanent ones</td></tr>
+            <tr><th scope="row">Ban notifications</th><td>No</td><td>Email and many more</td><td>Webhook</td><td>Slack, email and more</td><td>No</td></tr>
+            <tr><th scope="row">In distribution packages</th><td>Not yet</td><td>Yes</td><td>Planned</td><td>Yes</td><td>Yes</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">Checked on 31 December 2026 against each project's own documentation and source. "Not built in" means we found no such setting. The <a href="https://github.com/cybercoretech/vortexwall#%EF%B8%8F-how-it-compares" target="_blank" rel="noopener">README has the full table<span class="sr"> (opens in a new tab)</span></a>.</p>
+      <div class="rules next">
+        <div><h3>Choose VortexWall</h3><p>You run a Linux server or two, and your main worry is locking yourself out.</p></div>
+        <div><h3>Choose fail2ban</h3><p>You need many kinds of logs, email alerts, or something proven over many years.</p></div>
+        <div><h3>Choose fail2ban-rs</h3><p>You want fail2ban's way of working without Python.</p></div>
+        <div><h3>Choose CrowdSec</h3><p>You run many servers, want a web firewall, or want to act on attacks others have seen.</p></div>
+        <div><h3>Choose SSHGuard</h3><p>You run BSD or macOS and want something small.</p></div>
+      </div>
+    </section>
+
     <section class="slab course" id="install" aria-labelledby="install-h">
       <div class="head">
-        <p class="kicker">// 06 · install</p>
+        <p class="kicker">// 07 · install</p>
         <h2 id="install-h">Put up the wall</h2>
         <p>For Linux with nftables and systemd, on x86_64 or aarch64.</p>
       </div>
