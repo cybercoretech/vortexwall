@@ -7,6 +7,15 @@ ip = "ClientHost"
 DownstreamStatus = [400, 403, 404, 410, 444]
 RequestPath = ["<PROBE><TEXT>", "/<TOKEN><PROBE><TEXT>"]
 
+# A page can make its visitors' browsers ask for these, with a hidden picture.
+# Browsers then say so, in headers the page can't remove. Bots that pretend to
+# come from a page are missed, but nobody gets banned for opening one.
+[[ignore]]
+"request_Sec-Fetch-Site" = ["cross-site", "same-site", "same-origin"]
+
+[[ignore]]
+request_Referer = "http<TEXT>"
+
 [lists]
 PROBE = [
   "/.env", "/.git/", "/.svn/", "/.hg/",
@@ -31,3 +40,6 @@ line = '''{"ClientAddr":"203.0.113.9:43698","ClientHost":"203.0.113.9","Downstre
 
 [[example]]
 line = '''{"ClientAddr":"203.0.113.9:43698","ClientHost":"203.0.113.9","DownstreamStatus":404,"RequestHost":"example.com","RequestMethod":"GET","RequestPath":"/favicon.ico","StartUTC":"2027-01-01T03:16:13.781187097Z"}'''
+
+[[example]]
+line = '''{"ClientHost":"203.0.113.9","DownstreamStatus":404,"RequestPath":"/.env","StartUTC":"2027-01-01T03:16:13.781187097Z","request_Sec-Fetch-Site":"cross-site"}'''
