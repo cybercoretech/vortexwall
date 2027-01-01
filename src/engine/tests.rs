@@ -198,3 +198,27 @@ fn prune_drops_history_that_no_longer_matters() {
     e.prune(NOW + 40 * DAY);
     assert_eq!((e.state().offenders.len(), e.state().logins.len()), (0, 0));
 }
+
+#[test]
+fn failures_from_other_services_add_up_with_sshd() {
+    let mut e = engine("threshold = 3");
+    let ip = BAD.parse().unwrap();
+    assert!(e.handle(&failed(BAD, 1), NOW).is_none());
+    assert!(e.failed_login(ip, "nginx line", NOW).is_none());
+    match e.failed_login(ip, "nginx line", NOW) {
+        Some(Action::Ban(ban)) => assert_eq!(ban.evidence.len(), 3),
+        other => panic!("expected a ban, got {other:?}"),
+    }
+}
+
+#[test]
+fn blocklists_spare_the_allowlist_and_recent_logins() {
+    let mut e = engine("allowlist = ['203.0.113.0/24']");
+    e.handle(
+        "Accepted publickey for a from 198.51.100.7 port 1 ssh2",
+        NOW,
+    );
+    let spared = |now| -> Vec<String> { e.never_blocked(now).iter().map(Net::to_string).collect() };
+    assert_eq!(spared(NOW + 1), ["203.0.113.0/24", "198.51.100.7"]);
+    assert_eq!(spared(NOW + 31 * DAY), ["203.0.113.0/24"]);
+}

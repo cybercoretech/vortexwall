@@ -25,5 +25,15 @@ ipv6_prefix = 64            # IPv6 is counted and banned per block this size
 max_tracked = 10000         # most addresses remembered at once
 max_bans_per_minute = 120   # brake, in case something goes badly wrong
 
+# Drop addresses others already caught. Choose from "blocklist-de-ssh" and
+# "spamhaus-drop", then: systemctl enable --now vortexwall-blocklists.timer
+blocklists = []
+
 [[watch]]
 service = "sshd"    # systemd unit whose journal is watched ("ssh" on Debian/Ubuntu)
+
+# More logs to watch. Built-in filters: nginx, postfix, dovecot, vaultwarden.
+# Read "Watching more than SSH" in the README first, above all behind a proxy.
+# [[watch]]
+# file = "/var/log/nginx/access.log"
+# filter = "nginx"

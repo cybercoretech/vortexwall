@@ -1,0 +1,33 @@
+# The username comes before the address, so these patterns spell out
+# everything after the address: a username can't reach the end of the line.
+description = "Dovecot: failed IMAP, POP3 and ManageSieve logins"
+
+match = [
+  '<TOKEN>-login: <TEXT>(auth failed, <TEXT>: user=<<TEXT>>, method=<TOKEN>, rip=<IP>, lip=<TOKEN>, session=<<TOKEN>>',
+  '<TOKEN>-login: <TEXT>(auth failed, <TEXT>: user=<<TEXT>>, method=<TOKEN>, rip=<IP>, lip=<TOKEN>, <TOKEN>, session=<<TOKEN>>',
+  '<TOKEN>-login: <TEXT>(auth failed, <TEXT>: user=<<TEXT>>, method=<TOKEN>, rip=<IP>, lip=<TOKEN>, TLS: Connection closed, session=<<TOKEN>>',
+  '<TOKEN>-login: <TEXT>(auth failed, <TEXT>: user=<<TEXT>>, method=<TOKEN>, rip=<IP>, lip=<TOKEN>, TLS: Disconnected, session=<<TOKEN>>',
+]
+
+[[example]]
+line = 'imap-login: Disconnected: Aborted login by logging out (auth failed, 1 attempts in 8 secs): user=<alice>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.1, secured, session=<1jtSD/ZjJrN/AAAB>'
+ip = "203.0.113.9"
+
+[[example]]
+line = 'imap-login: Login aborted: Connection closed (auth failed, 3 attempts in 16 secs) (auth_failed): user=<test>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.1, TLS, session=<9ZHq02g3J8S60fan>'
+ip = "203.0.113.9"
+
+[[example]]
+line = 'pop3-login: Aborted login (auth failed, 1 attempts in 17 secs): user=<test>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.1, session=<YADINsQCDs5BH8Pg>'
+ip = "203.0.113.9"
+
+[[example]]
+line = 'imap-login: Disconnected (auth failed, 1 attempts in 2 secs): user=<>, method=PLAIN, rip=2001:db8::9, lip=2001:db8::1, TLS: Connection closed, session=<YADINsQCDs5BH8Pg>'
+ip = "2001:db8::9"
+
+[[example]]
+line = 'managesieve-login: Disconnected (auth failed, 1 attempts in 2 secs): user=<a>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.1, TLS: Disconnected, session=<YADINsQCDs5BH8Pg>'
+ip = "203.0.113.9"
+
+[[example]]
+line = 'imap-login: Login: user=<alice>, method=PLAIN, rip=203.0.113.9, lip=192.0.2.1, mpid=42, TLS, session=<YADINsQCDs5BH8Pg>'

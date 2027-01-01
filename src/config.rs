@@ -1,3 +1,4 @@
+use crate::blocklist;
 use crate::net::Net;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -30,14 +31,35 @@ fn default_max_bans_per_minute() -> usize {
 /// Longest ban allowed. Longer is a typo far more often than a wish.
 const MAX_BAN_SECS: u64 = 365 * 86_400;
 
-/// One log source to watch. Just `sshd` for now — an array, not a single
-/// field, so adding a second watched service later (a web server's auth
-/// log, say) doesn't need a schema change.
+/// One log to watch: a systemd unit's journal, or a file.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct WatchConfig {
-    pub service: String,
+    pub service: Option<String>,
+    pub file: Option<PathBuf>,
+    /// Which lines are failed logins: "sshd", another built-in filter, or
+    /// the name of a file in `filters.d` next to the config.
+    #[serde(default = "default_filter")]
+    pub filter: String,
 }
+
+impl WatchConfig {
+    /// For messages: the unit or file being watched.
+    pub fn source(&self) -> String {
+        match (&self.service, &self.file) {
+            (Some(service), _) => service.clone(),
+            (None, Some(file)) => file.display().to_string(),
+            (None, None) => String::new(),
+        }
+    }
+}
+
+fn default_filter() -> String {
+    SSHD.to_string()
+}
+
+/// The filter built into `detector`, for sshd's journal.
+pub const SSHD: &str = "sshd";
 
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
@@ -76,13 +98,18 @@ pub struct AppConfig {
     /// cannot be overridden by this config either way).
     #[serde(default)]
     pub allowlist: Vec<Net>,
+    /// Shared blocklists to use (see `blocklist::SOURCES`). None by default.
+    #[serde(default)]
+    pub blocklists: Vec<String>,
     #[serde(default = "default_watch")]
     pub watch: Vec<WatchConfig>,
 }
 
 fn default_watch() -> Vec<WatchConfig> {
     vec![WatchConfig {
-        service: "sshd".to_string(),
+        service: Some("sshd".to_string()),
+        file: None,
+        filter: default_filter(),
     }]
 }
 
@@ -150,7 +177,33 @@ pub fn validate(cfg: &AppConfig) -> Result<(), String> {
     if cfg.watch.is_empty() {
         return Err("watch is empty, so nothing would be protected".to_string());
     }
+    for watch in &cfg.watch {
+        validate_watch(watch)?;
+    }
+    if let Some(name) = cfg.blocklists.iter().find(|n| blocklist::find(n).is_none()) {
+        let known: Vec<&str> = blocklist::SOURCES.iter().map(|s| s.name).collect();
+        return Err(format!(
+            "unknown blocklist \"{name}\"; available: {}",
+            known.join(", ")
+        ));
+    }
     Ok(())
+}
+
+fn validate_watch(watch: &WatchConfig) -> Result<(), String> {
+    match (&watch.service, &watch.file) {
+        (Some(_), None) => Ok(()),
+        (None, Some(file)) if !file.is_absolute() => Err(format!(
+            "watch file \"{}\" must be a full path",
+            file.display()
+        )),
+        (None, Some(_)) if watch.filter == SSHD => Err(
+            "the sshd filter reads the journal: use service = \"sshd\" instead of a file"
+                .to_string(),
+        ),
+        (None, Some(_)) => Ok(()),
+        _ => Err("each [[watch]] needs either a service or a file".to_string()),
+    }
 }
 
 /// Real bans must not be steered by a file other users can edit.
@@ -265,5 +318,35 @@ mod tests {
         assert!(!only_root_can_change(1000, 0o100644));
         assert!(!only_root_can_change(0, 0o100664));
         assert!(!only_root_can_change(0, 0o100646));
+    }
+
+    #[test]
+    fn a_watch_needs_one_source_and_a_filter_that_fits() {
+        let check = |toml: &str| validate(&toml::from_str(toml).unwrap());
+        for good in [
+            "[[watch]]\nservice = 'postfix'\nfilter = 'postfix'",
+            "[[watch]]\nfile = '/var/log/nginx/access.log'\nfilter = 'nginx'",
+            "blocklists = ['blocklist-de-ssh', 'spamhaus-drop']",
+        ] {
+            assert_eq!(check(good), Ok(()), "{good}");
+        }
+        for (bad, why) in [
+            ("[[watch]]\nfilter = 'nginx'", "service"),
+            (
+                "[[watch]]\nservice = 'a'\nfile = '/b'\nfilter = 'nginx'",
+                "service",
+            ),
+            (
+                "[[watch]]\nfile = 'relative.log'\nfilter = 'nginx'",
+                "relative.log",
+            ),
+            // auth.log lines start with a date and host, which sshd's filter
+            // doesn't expect: it would silently never match.
+            ("[[watch]]\nfile = '/var/log/auth.log'", "service"),
+            ("blocklists = ['firehol']", "firehol"),
+        ] {
+            let err = check(bad).unwrap_err();
+            assert!(err.contains(why), "{bad}: {err}");
+        }
     }
 }

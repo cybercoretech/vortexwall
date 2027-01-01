@@ -69,6 +69,11 @@ impl Net {
         self.contains(&other.addr) || other.contains(&self.addr)
     }
 
+    /// Bigger than anything one owner plausibly has: a mistake in a list.
+    pub fn is_huge(&self) -> bool {
+        self.len < if self.is_ipv4() { 8 } else { 16 }
+    }
+
     pub fn is_ipv4(&self) -> bool {
         self.addr.is_ipv4()
     }

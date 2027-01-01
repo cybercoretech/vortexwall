@@ -7,15 +7,23 @@ doesn't — read this before ever turning off `--dry-run`.
 
 ### What's defended
 
-- **No network listener at all.** VortexWall only reads the local
-  systemd journal (`journalctl -f`) and shells out to `nft` — nothing
-  in this daemon ever binds a socket.
+- **No network access at all.** The daemon only reads local logs
+  (`journalctl`, `tail`) and shells out to `nft`; its service can't open an
+  internet connection. Blocklists are downloaded by a separate service that
+  can, but has no power over the firewall. Nothing is ever uploaded.
 - **Forged log lines.** The log is still a way in: sshd writes the
   username and the disconnect message exactly as the client sent them, so
   anyone who can reach port 22 can put text in it. In 0.1.0 that text could
   name another address and get it banned. Since 0.1.1 every pattern must
   match the whole line and takes the address only from where sshd itself
   writes it, with tests for each known forgery. Upgrade if you run 0.1.0.
+- **Filters that can be fooled.** Every other filter, built in or your own,
+  is attacked with forged lines before it is used, and refused if one works.
+  A line that can still be read two ways bans nobody. Filter files must be
+  writable only by root, like the config.
+- **Bad blocklists.** Private, local and very large ranges on a list are
+  ignored, and the allowlist and recent logins win over every list. The lists
+  are still other people's judgment, which is why they are off by default.
 - **Loopback and private ranges can never be banned, regardless of
   config.** `detector::is_never_bannable` hardcodes this exclusion for
   every RFC1918/RFC4193 range and loopback — it isn't a config
@@ -64,13 +72,18 @@ doesn't — read this before ever turning off `--dry-run`.
   guard spares any address with a successful login in the last 30 days.
   Lower `trust_login_days`, or set it to 0, if you share an address with
   people you don't trust.
+- **Programs that log carelessly.** If a program writes line breaks from a
+  username into its log file unchanged, whole lines can be forged and no
+  filter can tell. The built-in filters were chosen and tested with that in
+  mind (nginx: the access log, never the error log). Vaultwarden must sit
+  behind a proxy that sets `X-Real-IP`, or run with `IP_HEADER=none`.
 - **Slow or widely spread attacks.** Fewer than `threshold` failures per
   window from each address stays under the limit. Use SSH keys and turn
   password logins off; VortexWall is an extra layer, not a replacement.
 
 ## Supported deployment model
 
-A single box's own sshd journal, actively administered by the person
+A single box's own logs, actively administered by the person
 running it — the same "a handful of things you personally administer"
 model as the rest of this workspace. Not designed for multi-tenant use
 or for watching a log source you don't control.

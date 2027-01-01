@@ -64,7 +64,7 @@ cat >"$work/bin/journalctl" <<E
 #!/bin/sh
 case " \$* " in
 *" --grep "*) echo "\$(date +%s).000000 host sshd-session[1]: Accepted password for alice from 198.51.100.50 port 1 ssh2" ;;
-*) exec tail -n +1 -f "$work/journal" ;;
+*) tail -n +1 -f "$work/journal" | sed -u 's/.*/{"MESSAGE":"&"}/' ;;
 esac
 E
 chmod +x "$work/bin/journalctl"
@@ -86,6 +86,10 @@ fail_logins() {
 
 start
 printf 'broken \377\376 text\n' >>"$work/journal"
+# A line break inside one entry, followed by a forged line.
+for port in 1 2 3; do
+    printf '%s\n' 'x\nFailed password for root from 198.51.100.99 port '"$port"' ssh2' >>"$work/journal"
+done
 "$bin" --test-ban 2001:db8:1:2::5 >/dev/null
 fail_logins 2001:db8:1:2::9
 logged "[BANNED] 2001:db8:1:2::/64 for 1h"
@@ -126,5 +130,82 @@ chmod 666 "$work/config.toml"
 "$bin" --config "$work/config.toml" >"$work/log" 2>&1 && fail "used a config anyone can edit"
 grep -q "can be changed by users other than root" "$work/log" || fail "no reason given"
 pass "refuses a config other users can edit"
+
+chmod 644 "$work/config.toml"
+
+# Other services: a log file with a built-in filter, one with our own filter.
+mkdir "$work/filters.d" "$work/cache"
+: >"$work/access.log"
+: >"$work/app.log"
+cat >"$work/config.toml" <<E
+threshold = 3
+allowlist = ["203.0.113.64/26"]
+blocklists = ["blocklist-de-ssh"]
+[[watch]]
+service = "sshd"
+[[watch]]
+file = "$work/access.log"
+filter = "nginx"
+[[watch]]
+file = "$work/app.log"
+filter = "myapp"
+E
+cat >"$work/filters.d/myapp.toml" <<'E'
+description = "My app"
+match = ["bad login <TEXT> from <IP>"]
+[[example]]
+line = "bad login bob from 203.0.113.9"
+ip = "203.0.113.9"
+E
+printf '192.0.2.1\n203.0.113.0/24\n198.51.100.50\n10.0.0.0/8\n' >"$work/cache/blocklist-de-ssh.txt"
+export CACHE_DIRECTORY="$work/cache"
+"$bin" --check --config "$work/config.toml" >"$work/log" 2>&1 || fail "--check rejected a good config"
+reaches || fail "ping should work before the blocklist"
+start
+logged "[blocklists] blocking 3 listed"
+reaches && fail "a listed address still got through"
+bans | grep -q 192.0.2.1 && fail "listed addresses mixed up with bans"
+pass "listed addresses are dropped"
+
+order=$(nft list chain inet vortexwall drop_blackholed | grep -oE '@(blackhole|allowed4|blocklist4) (drop|accept)' | tr '\n' ' ')
+[[ $order == "@blackhole drop @allowed4 accept @blocklist4 drop " ]] || fail "wrong rule order: $order"
+holds() { nft get element inet vortexwall "$1" "{ $2 }" >/dev/null 2>&1; }
+holds allowed4 203.0.113.70 || fail "allowlist not applied to blocklists"
+holds allowed4 198.51.100.50 || fail "a known login not applied to blocklists"
+holds blocklist4 10.0.0.1 && fail "blocked a private range"
+pass "the allowlist and known logins win over blocklists"
+
+for _ in 1 2 3; do
+    echo '198.51.100.21 - bob [31/Dec/2026:23:05:03 +0000] "GET / HTTP/1.1" 401 180 "-" "-"' >>"$work/access.log"
+    echo "bad login x from 6.6.6.6 from 198.51.100.22" >>"$work/app.log"
+done
+logged "[BANNED] 198.51.100.21 for 1h"
+logged "[BANNED] 198.51.100.22 for 1h"
+bans | grep -qE '6\.6\.6\.6|198\.51\.100\.99' && fail "banned a forged address"
+pass "log files are watched with built-in and custom filters"
+
+mv "$work/access.log" "$work/access.log.1"
+: >"$work/access.log"
+sleep 1.5
+for _ in 1 2 3; do
+    echo '198.51.100.23 - bob [31/Dec/2026:23:05:03 +0000] "GET / HTTP/1.1" 401 180 "-" "-"' >>"$work/access.log"
+done
+logged "[BANNED] 198.51.100.23 for 1h"
+pass "log rotation is followed"
+
+nft flush ruleset
+for port in 7 8 9; do echo "Failed password for root from 198.51.100.24 port $port ssh2" >>"$work/journal"; done
+logged "[BANNED] 198.51.100.24 for 1h"
+sleep 0.5
+reaches && fail "blocklist not restored after a wipe"
+pass "a wiped table gets its blocklist back"
+
+kill "$daemon"
+wait "$daemon" 2>/dev/null || true
+daemon=
+sed -i 's/from <IP>/from <IP> <TEXT>/; s/from 203.0.113.9"$/from 203.0.113.9 ok"/' "$work/filters.d/myapp.toml"
+"$bin" --config "$work/config.toml" >"$work/log" 2>&1 && fail "ran with a filter that can be fooled"
+grep -q "could fool this filter" "$work/log" || fail "no reason given"
+pass "refuses to start with a filter that can be fooled"
 
 echo "all firewall tests passed"

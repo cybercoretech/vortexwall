@@ -2,7 +2,7 @@
 //! the caller passes the time in — so every rule here is plainly testable.
 
 use crate::config::AppConfig;
-use crate::detector::{self, FailureTracker};
+use crate::detector::{self, AuthEvent, FailureTracker, Kind};
 use crate::net::Net;
 use crate::state::{Record, State};
 use std::collections::VecDeque;
@@ -54,13 +54,36 @@ impl Engine {
         Net::block(ip, self.cfg.ipv6_prefix)
     }
 
-    /// Take in one sshd log line.
+    /// Take in one line from sshd.
     pub fn handle(&mut self, line: &str, now: u64) -> Option<Action> {
         if let Some(ip) = detector::parse_login(line) {
             self.trust(ip, now);
             return None;
         }
         let event = detector::parse(line)?;
+        self.count(&event, line, now)
+    }
+
+    /// Take in one failed login on any other service.
+    pub fn failed_login(&mut self, ip: IpAddr, line: &str, now: u64) -> Option<Action> {
+        // Every line is an attempt of its own, so the port doesn't matter.
+        let event = AuthEvent {
+            ip,
+            port: 0,
+            kind: Kind::Attempt,
+        };
+        self.count(&event, line, now)
+    }
+
+    /// What blocklists may not touch: the allowlist, and whoever logged in
+    /// recently.
+    pub fn never_blocked(&self, now: u64) -> Vec<Net> {
+        let logins = self.state.logins.keys();
+        let trusted = logins.filter(|net| self.is_trusted(net, now));
+        self.cfg.allowlist.iter().chain(trusted).copied().collect()
+    }
+
+    fn count(&mut self, event: &AuthEvent, line: &str, now: u64) -> Option<Action> {
         if detector::is_never_bannable(&event.ip) {
             return Some(Action::Protected(event.ip));
         }
@@ -69,7 +92,7 @@ impl Engine {
         }
 
         let block = self.block(event.ip);
-        let evidence = self.tracker.record(block, &event, line, now)?;
+        let evidence = self.tracker.record(block, event, line, now)?;
         self.tracker.forget(&block);
 
         if self.is_trusted(&block, now) {

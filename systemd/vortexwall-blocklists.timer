@@ -1,0 +1,12 @@
+[Unit]
+Description=VortexWall — refresh the shared blocklists once a day
+Documentation=https://github.com/cybercoretech/vortexwall
+
+[Timer]
+OnCalendar=daily
+# Spread out, so everyone's downloads don't hit the providers at midnight.
+RandomizedDelaySec=12h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

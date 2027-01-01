@@ -1,0 +1,24 @@
+# Vaultwarden believes the X-Real-IP header, which anyone can send. Put it
+# behind a proxy that sets that header, or set IP_HEADER=none.
+description = "Vaultwarden: failed logins, admin tokens and two-factor codes"
+
+match = [
+  '[<TOKEN> <TOKEN>][vaultwarden::api::identity][ERROR] Username or password is incorrect. Try again. IP: <IP>. Username: <TEXT>',
+  '[<TOKEN> <TOKEN>][vaultwarden::api::admin][ERROR] Invalid admin token. IP: <IP>',
+  '[<TOKEN> <TOKEN>][vaultwarden::api::core::two_factor::authenticator][ERROR] Invalid TOTP code! Server time: <TOKEN> <TOKEN> UTC IP: <IP>',
+]
+
+[[example]]
+line = '[2026-12-31 23:05:03.671][vaultwarden::api::identity][ERROR] Username or password is incorrect. Try again. IP: 203.0.113.9. Username: test@example.com.'
+ip = "203.0.113.9"
+
+[[example]]
+line = '[2026-12-31 23:05:03.688][vaultwarden::api::admin][ERROR] Invalid admin token. IP: 2001:db8::9'
+ip = "2001:db8::9"
+
+[[example]]
+line = '[2026-12-31 02:11:28.892][vaultwarden::api::core::two_factor::authenticator][ERROR] Invalid TOTP code! Server time: 2026-12-31 02:11:28 UTC IP: 203.0.113.9'
+ip = "203.0.113.9"
+
+[[example]]
+line = '[2026-12-31 23:05:03.672][response][INFO] (login) POST /identity/connect/token => 400 Bad Request'

@@ -34,7 +34,7 @@ case "${1:-}" in
     fi
     end_trial
     # Schedule the way back before anything can lock you out.
-    systemd-run --quiet --collect --unit=vortexwall-trial --on-active="${minutes}m" /usr/local/sbin/vortexwall-toggle off
+    systemd-run --quiet --collect --unit=vortexwall-trial --on-active="${minutes}m" --timer-property=AccuracySec=1s /usr/local/sbin/vortexwall-toggle off
     systemctl start vortexwall-enforce.service
     echo "VortexWall: ENFORCING for $minutes minutes, then back to dry-run with every ban lifted."
     echo "Open a new SSH session to check you can still get in, then run: vortexwall-toggle keep"
