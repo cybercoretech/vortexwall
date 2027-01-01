@@ -235,9 +235,10 @@ impl Importer<'_> {
                 "nginx-proxy-manager",
                 "/data/logs/proxy-host-1_access.log",
             )),
-            "gitlab" | "keycloak" | "jellyfin" | "gitea" | "forgejo" | "immich" | "authentik" => Err(format!(
+            "roundcube" | "roundcube-auth" | "gitlab" | "keycloak" | "jellyfin" | "gitea" | "forgejo" | "immich" | "authentik" => Err(format!(
                 "VortexWall can watch it, but reads another log. See {APPS}"
             )),
+            "exim-spam" => Err("VortexWall only counts failed mail logins, not spam".to_string()),
             name => self.app(jail, name),
         }
     }
@@ -247,13 +248,16 @@ impl Importer<'_> {
         let apps = [
             ("authelia", "authelia"),
             ("bitwarden", "vaultwarden"),
+            ("exim", "exim"),
             ("grafana", "grafana"),
             ("hass", "home-assistant"),
             ("home-assistant", "home-assistant"),
             ("homeassistant", "home-assistant"),
             ("nextcloud", "nextcloud"),
+            ("proftpd", "proftpd"),
             ("squid", "squid"),
             ("vaultwarden", "vaultwarden"),
+            ("vsftpd", "vsftpd"),
         ];
         let known = apps.iter().find(|(start, _)| name.starts_with(start));
         let Some((_, filter)) = known else {

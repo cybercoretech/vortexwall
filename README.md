@@ -75,7 +75,7 @@ Something wrong or out of date? [Open an issue](https://github.com/cybercoretech
 | **Your own rules** | Plain text, tested against forged lines | Regular expressions | Regular expressions | YAML and patterns | Your own parser program |
 | **Longer bans for repeat offenders** | Yes | Setting | Yes | Setting | Yes |
 | **Shared blocklists** | Optional, download only, and any list of your own | Can report bans to others | Planned | Yes, and shares the attacks you see unless you opt out | Not built in |
-| **Programs it can watch** | 23 | About 100 | 88 | Large online hub | SSH, mail, FTP, web and more |
+| **Programs it can watch** | 27 | About 100 | 88 | Large online hub | SSH, mail, FTP, web and more |
 | **Active bans after a reboot** | Restored | Restored | Restored | Restored | Only permanent ones |
 | **Ban notifications** | Email, ntfy, Discord, Slack, Telegram, Gotify, webhook | Email and many more | Webhook | Slack, email and more | No |
 | **Runs on** | Linux with nftables and systemd | Linux, BSD, macOS | Linux with systemd | Linux, FreeBSD, Windows, Kubernetes | Linux, BSD, macOS |
@@ -184,6 +184,9 @@ filter = "nginx"
 | `nginx-proxy-manager` | `file`: the log of a proxy host | Failed logins for an access list |
 | `postfix` | `service = "postfix"` (Debian: `"postfix@-"`) | Failed SMTP logins |
 | `dovecot` | `service = "dovecot"` | Failed IMAP, POP3 and ManageSieve logins |
+| `exim` | `file`: the main log | Failed SMTP logins |
+| `roundcube` | `file`: `userlogins.log`, once turned on | Failed webmail logins |
+| `vsftpd`, `proftpd` | `file` or `service` | Failed FTP logins |
 | `proxmox` | `service = "pvedaemon"` | Failed logins to Proxmox VE |
 | `squid` | `file`: the access log | Failed proxy logins |
 | `vaultwarden` | `file`: Vaultwarden's `LOG_FILE` | Failed logins, admin tokens and 2FA codes |

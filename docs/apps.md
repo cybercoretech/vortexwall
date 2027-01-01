@@ -36,6 +36,7 @@ must show the address your phone has on the internet.
 | Nextcloud | `trusted_proxies` | No |
 | Nginx Proxy Manager | none needed, it is the proxy | From private networks and some clouds, see [below](#nginx-proxy-manager) |
 | Proxmox VE | none needed if you open it directly | No |
+| Roundcube | In the web server: `mod_remoteip` or `real_ip_header` | No |
 | Vaultwarden | `IP_HEADER` | Yes, so never publish its port |
 
 ## Apps that only log to their container
@@ -83,6 +84,17 @@ filter = "authentik"
 ```
 
 The server container, not the worker.
+
+## Exim
+
+```toml
+[[watch]]
+file = "/var/log/exim4/mainlog"        # Fedora: /var/log/exim/main.log
+filter = "exim"
+```
+
+Made for Exim's normal log lines. `incoming_port` in `log_selector` is fine;
+other additions before the address, like `pid`, aren't.
 
 ## Forgejo and Gitea
 
@@ -219,6 +231,14 @@ bots looking for holes, add the same file again with `filter = "web-scanner"`.
 Failed logins to Nginx Proxy Manager's own page aren't in any log with an
 address, so don't open port 81 to the internet.
 
+## ProFTPD
+
+```toml
+[[watch]]
+file = "/var/log/proftpd/proftpd.log"  # without SystemLog: service = "proftpd"
+filter = "proftpd"
+```
+
 ## Proxmox VE
 
 ```toml
@@ -229,6 +249,40 @@ filter = "proxmox"
 
 Covers the web interface and logins through the API. Use the service as shown,
 not a log file. Failed API tokens aren't logged with an address.
+
+## Roundcube
+
+Turn the login log on in `config/config.inc.php`:
+
+```php
+$config['log_logins'] = true;
+$config['log_driver'] = 'file';
+```
+
+```toml
+[[watch]]
+file = "/var/log/roundcube/userlogins.log"   # or logs/ in Roundcube's folder
+filter = "roundcube"
+```
+
+The container image logs to its output instead, which VortexWall doesn't read.
+Set the two lines above there as well, and keep its `logs` folder on the host.
+
+Leave `log_session_id` as it is, VortexWall needs it. Logins that fail because the mail server is down don't count.
+
+If Dovecot runs on the same computer, its failed logins from Roundcube come
+from the computer itself and are never banned. That's why this log is needed.
+
+## vsftpd
+
+```toml
+[[watch]]
+file = "/var/log/vsftpd.log"           # with syslog_enable: service = "vsftpd"
+filter = "vsftpd"
+```
+
+If `vsftpd.conf` says `xferlog_std_format=YES`, failed logins aren't logged.
+Change it to `NO`.
 
 ## WordPress
 

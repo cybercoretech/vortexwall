@@ -117,6 +117,8 @@ fn an_old_or_missing_download_is_not_used() {
     let now = SystemTime::now();
     assert_eq!(load(now), Err("never".into()));
     std::fs::write(dir.join(source.files[0].0), "198.51.100.7\n").unwrap();
+    // Not the time from before: the file would be a moment younger than 8 days.
+    let now = SystemTime::now();
     assert_eq!(load(now), Ok(vec![net("198.51.100.7")]));
     assert_eq!(load(now + 8 * DAY), Err("8d".into()));
 }

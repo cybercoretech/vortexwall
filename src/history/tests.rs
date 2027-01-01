@@ -107,6 +107,20 @@ fn log_files_are_read_with_their_own_times() {
         line_time("2026-12-31 23:05:03.860 x"),
     );
     assert!(line_time("2026-12-31 23:05:03,860 x").is_some());
+    // vsftpd writes the day without a leading zero, and the year last.
+    for (vsftpd, usual) in [
+        (
+            "Thu Dec 31 23:05:03 2026 [pid 5] [bob] FAIL",
+            "2026-12-31 23:05:03 x",
+        ),
+        (
+            "Fri Jan  1 06:12:45 2027 [pid 5] CONNECT",
+            "2027-01-01 06:12:45 x",
+        ),
+    ] {
+        assert!(line_time(vsftpd).is_some(), "{vsftpd}");
+        assert_eq!(line_time(vsftpd), line_time(usual));
+    }
     for line in [
         r#"{"level":"info","ts":1798754703.46,"msg":"x"}"#,
         r#"{"time":"2026-12-31T22:05:03Z","msg":"x"}"#,

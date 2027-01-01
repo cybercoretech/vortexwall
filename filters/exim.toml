@@ -1,0 +1,67 @@
+# Wrong passwords, from Exim's main log. Before the address stand the name the
+# visitor gives (in brackets) and the one from DNS. Exim only accepts letters,
+# digits and a few symbols there, and writes line breaks in a username as \n.
+description = "Exim: failed mail logins"
+match = [
+  '<TOKEN> <TOKEN> <TOKEN> authenticator failed for (<TOKEN>) [<IP>]: 535 <TEXT>',
+  '<TOKEN> <TOKEN> <TOKEN> authenticator failed for ([<TOKEN>]) [<IP>]: 535 <TEXT>',
+  '<TOKEN> <TOKEN> <TOKEN> authenticator failed for <TOKEN> [<IP>]: 535 <TEXT>',
+  '<TOKEN> <TOKEN> <TOKEN> authenticator failed for <TOKEN> (<TOKEN>) [<IP>]: 535 <TEXT>',
+  '<TOKEN> <TOKEN> <TOKEN> authenticator failed for <TOKEN> ([<TOKEN>]) [<IP>]: 535 <TEXT>',
+  '<TOKEN> <TOKEN> <TOKEN> authenticator failed for (<TOKEN>) [<IP>]:<NUM>: 535 <TEXT>',
+  '<TOKEN> <TOKEN> <TOKEN> authenticator failed for ([<TOKEN>]) [<IP>]:<NUM>: 535 <TEXT>',
+  '<TOKEN> <TOKEN> <TOKEN> authenticator failed for <TOKEN> [<IP>]:<NUM>: 535 <TEXT>',
+  '<TOKEN> <TOKEN> <TOKEN> authenticator failed for <TOKEN> (<TOKEN>) [<IP>]:<NUM>: 535 <TEXT>',
+  '<TOKEN> <TOKEN> <TOKEN> authenticator failed for <TOKEN> ([<TOKEN>]) [<IP>]:<NUM>: 535 <TEXT>',
+]
+
+[[example]]
+line = '''2027-01-01 06:12:34 plain_server authenticator failed for (pc) [203.0.113.9]: 535 Incorrect authentication data (set_id=bob)'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:34 plain_server authenticator failed for ([6.6.6.1]) [203.0.113.9]: 535 Incorrect authentication data (set_id=bob)'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:34 plain_server authenticator failed for mail.example.com [203.0.113.9]: 535 Incorrect authentication data (set_id=bob)'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:34 plain_server authenticator failed for mail.example.com (pc) [203.0.113.9]: 535 Incorrect authentication data (set_id=bob)'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:34 plain_server authenticator failed for mail.example.com ([6.6.6.1]) [203.0.113.9]: 535 Incorrect authentication data (set_id=bob)'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:34 plain_server authenticator failed for (pc) [203.0.113.9]:49104: 535 Incorrect authentication data (set_id=bob)'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:34 plain_server authenticator failed for ([6.6.6.1]) [203.0.113.9]:49104: 535 Incorrect authentication data (set_id=bob)'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:34 plain_server authenticator failed for mail.example.com [203.0.113.9]:49104: 535 Incorrect authentication data (set_id=bob)'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:34 plain_server authenticator failed for mail.example.com (pc) [203.0.113.9]:49104: 535 Incorrect authentication data (set_id=bob)'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:34 plain_server authenticator failed for mail.example.com ([6.6.6.1]) [203.0.113.9]:49104: 535 Incorrect authentication data (set_id=bob)'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:12:34 plain_server authenticator failed for (pc) [203.0.113.9]: 535 Incorrect authentication data (set_id=a\n2027-01-01 00:00:00 plain_server authenticator failed for (z) [6.6.6.4]: 535 Incorrect authentication data (set_id=q))'''
+ip = "203.0.113.9"
+
+# A broken program, not a wrong password.
+[[example]]
+line = '''2027-01-01 06:12:34 plain_server authenticator failed for (pc) [203.0.113.9]: 501 Invalid base64 data'''
+
+[[example]]
+line = '''2027-01-01 06:11:03 rejected EHLO from [203.0.113.9]: syntactically invalid argument(s): x) [6.6.6.2]: 535 Incorrect'''
