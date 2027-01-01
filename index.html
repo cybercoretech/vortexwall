@@ -180,7 +180,7 @@
       <div class="head">
         <p class="kicker">// 04 · the terminal</p>
         <h2 id="terminal-h">See who's at the wall</h2>
-        <p>New in 0.4: watch, unban, test settings and pause from one screen. These are real captures of the program, with made-up attackers.</p>
+        <p>Watch, unban, test settings and pause from one screen. These are real captures of the program, with made-up attackers.</p>
       </div>
       <div class="tabs" role="tablist" aria-label="Terminal screens">
         <button class="btn" type="button" role="tab" id="tab-live" aria-controls="tui" aria-selected="true">Live</button>
@@ -223,12 +223,14 @@
         <div><h3>A recent login protects you</h3><p>An address that logged in over SSH in the last 30 days isn't banned automatically. You can turn this off.</p></div>
         <div><h3>It starts by only watching</h3><p>The service logs who it would ban and changes nothing until you switch it on.</p></div>
         <div><h3>A trial undoes itself</h3><p>Turn on real bans for 10 minutes. Unless you confirm you can still get in, it goes back to watching and lifts every ban.</p></div>
+        <div><h3>Bans survive a reboot</h3><p>They come back with the time they had left, unless you lifted them or the address is now allowed.</p></div>
+        <div><h3>It can tell you about bans</h3><p>By email, ntfy, Discord, Slack, Telegram, Gotify or webhook. Off until you set it up, and never with log text. <a href="https://github.com/cybercoretech/vortexwall#-ban-notifications" target="_blank" rel="noopener">How to set it up<span class="sr"> (opens in a new tab)</span></a></p></div>
         <div><h3>It tells you why</h3><p><code>vortexwall --why 203.0.113.9</code> shows the log lines behind a ban.</p></div>
-        <div><h3>There is little to attack</h3><p>The service runs as a throwaway user. It can't open internet connections or read home folders.</p></div>
+        <div><h3>There is little to attack</h3><p>The service runs as a throwaway user. It can't open internet connections or read home folders. Notifications and blocklist downloads run separately, without power over the firewall.</p></div>
       </div>
       <div class="stack next">
         <h3>What it can't do</h3>
-        <p>It can't stop a slow attack spread over many addresses, where each one stays under the limit. Use SSH keys and turn password logins off; VortexWall is an extra layer. After a reboot, active bans aren't restored yet, but the history is, so repeat offenders still get longer bans.</p>
+        <p>It can't stop a slow attack spread over many addresses, where each one stays under the limit. Use SSH keys and turn password logins off; VortexWall is an extra layer.</p>
         <p><a href="https://github.com/cybercoretech/vortexwall/blob/main/SECURITY.md" target="_blank" rel="noopener">Read the full security policy<span class="sr"> (opens in a new tab)</span></a></p>
       </div>
     </section>
@@ -249,8 +251,8 @@
             <tr><th scope="row">Trying it without banning</th><td>Watch-only, self-undoing trial, replay</td><td>Test a filter on a log</td><td>Analyze a log</td><td>Simulation, replay</td><td>Backend that blocks nothing</td></tr>
             <tr><th scope="row">Your own rules</th><td>Plain text, tested against forged lines</td><td>Regular expressions</td><td>Regular expressions</td><td>YAML and patterns</td><td>Your own parser</td></tr>
             <tr><th scope="row">Log formats included</th><td>5</td><td>About 100</td><td>88</td><td>Large online hub</td><td>SSH, mail, FTP, web and more</td></tr>
-            <tr><th scope="row">Active bans after a reboot</th><td>Forgotten for now</td><td>Restored</td><td>Restored</td><td>Restored</td><td>Only permanent ones</td></tr>
-            <tr><th scope="row">Ban notifications</th><td>No</td><td>Email and many more</td><td>Webhook</td><td>Slack, email and more</td><td>No</td></tr>
+            <tr><th scope="row">Active bans after a reboot</th><td>Restored</td><td>Restored</td><td>Restored</td><td>Restored</td><td>Only permanent ones</td></tr>
+            <tr><th scope="row">Ban notifications</th><td>Email, ntfy, chat apps, webhook</td><td>Email and many more</td><td>Webhook</td><td>Slack, email and more</td><td>No</td></tr>
             <tr><th scope="row">In distribution packages</th><td>Not yet</td><td>Yes</td><td>Planned</td><td>Yes</td><td>Yes</td></tr>
           </tbody>
         </table>
@@ -258,10 +260,15 @@
       <p class="note">Checked on 31 December 2026 against each project's own documentation and source. "Not built in" means we found no such setting. The <a href="https://github.com/cybercoretech/vortexwall#%EF%B8%8F-how-it-compares" target="_blank" rel="noopener">README has the full table<span class="sr"> (opens in a new tab)</span></a>.</p>
       <div class="rules next">
         <div><h3>Choose VortexWall</h3><p>You run a Linux server or two, and your main worry is locking yourself out.</p></div>
-        <div><h3>Choose fail2ban</h3><p>You need many kinds of logs, email alerts, or something proven over many years.</p></div>
+        <div><h3>Choose fail2ban</h3><p>You need many kinds of logs, or something proven over many years.</p></div>
         <div><h3>Choose fail2ban-rs</h3><p>You want fail2ban's way of working without Python.</p></div>
         <div><h3>Choose CrowdSec</h3><p>You run many servers, want a web firewall, or want to act on attacks others have seen.</p></div>
         <div><h3>Choose SSHGuard</h3><p>You run BSD or macOS and want something small.</p></div>
+      </div>
+      <div class="stack next">
+        <h3>Coming from fail2ban?</h3>
+        <p>This turns your fail2ban settings into a VortexWall config and lists everything it couldn't carry over. It changes nothing, and fail2ban keeps running. <a href="https://github.com/cybercoretech/vortexwall#-switching-from-fail2ban" target="_blank" rel="noopener">All the steps are in the README<span class="sr"> (opens in a new tab)</span></a>.</p>
+        <div class="cmd"><pre class="one">sudo vortexwall --import-fail2ban &gt; config.toml</pre></div>
       </div>
     </section>
 
