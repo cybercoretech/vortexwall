@@ -1,0 +1,45 @@
+# Messages about new bans. Copy to /etc/vortexwall/notify.toml, owned by root
+# with chmod 600, because it holds passwords. Keep the [[send]] blocks you want.
+# Then: sudo vortexwall --test-notify
+
+# name = "web1"    # what to call this machine; its hostname if left out
+wait_secs = 30     # gather bans this long, so a wave of them is one message
+
+# On the public ntfy.sh, anyone who guesses the topic can read it.
+[[send]]
+type = "ntfy"
+url = "https://ntfy.sh"
+topic = "change-me-to-something-long-and-random"
+# token = "tk_..."
+
+# [[send]]
+# type = "email"
+# url = "smtps://smtp.example.org"    # or smtp://smtp.example.org:587
+# from = "vortexwall@example.org"
+# to = ["you@example.org"]
+# username = "vortexwall@example.org"
+# password = "..."
+
+# [[send]]
+# type = "discord"
+# url = "https://discord.com/api/webhooks/..."
+
+# [[send]]
+# type = "slack"
+# url = "https://hooks.slack.com/services/..."
+
+# [[send]]
+# type = "telegram"
+# token = "..."    # from @BotFather
+# chat = "..."
+
+# [[send]]
+# type = "gotify"
+# url = "https://gotify.example.org"
+# token = "..."
+
+# Anything else: a JSON POST with "title", "message" and a list of "bans".
+# [[send]]
+# type = "webhook"
+# url = "https://example.org/hook"
+# token = "..."    # sent as "Authorization: Bearer ..."

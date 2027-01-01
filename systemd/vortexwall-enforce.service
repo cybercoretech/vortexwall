@@ -17,6 +17,10 @@ CacheDirectory=vortexwall
 # Ban history and known logins: /var/lib/vortexwall, readable by root only.
 StateDirectory=vortexwall
 StateDirectoryMode=0700
+# New bans, for vortexwall-notify.service to send messages about.
+RuntimeDirectory=vortexwall-events
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 # Read access to the system journal (journalctl -f -u sshd) without
 # running as root -- the default ACL on /var/log/journal grants this
 # to the systemd-journal group, same as ghostport-firewall's own unit.

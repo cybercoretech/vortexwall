@@ -17,6 +17,8 @@ work=$(mktemp -d)
 mkdir "$work/state"
 # Also for the commands below: never the real history.
 export STATE_DIRECTORY="$work/state"
+mkdir "$work/events"
+export RUNTIME_DIRECTORY="$work/events"
 daemon=
 trap '[[ -n $daemon ]] && kill "$daemon" 2>/dev/null; rm -r "$work"' EXIT
 
@@ -261,6 +263,9 @@ for _ in 1 2 3; do
 done
 logged "[BANNED] 198.51.100.21 for 1h"
 logged "[BANNED] 198.51.100.22 for 1h"
+grep -qE '"net":"198.51.100.21","secs":3600,"source":".*access.log","times":1' "$work/events/bans.jsonl" ||
+    fail "no event for the notifier: $(cat "$work/events/bans.jsonl")"
+grep -q 'bob' "$work/events/bans.jsonl" && fail "log text in an event"
 bans | grep -qE '6\.6\.6\.6|198\.51\.100\.99' && fail "banned a forged address"
 pass "log files are watched with built-in and custom filters"
 

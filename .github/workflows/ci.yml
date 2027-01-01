@@ -68,6 +68,11 @@ jobs:
       - name: Toggle script
         run: scripts/toggle-test
 
+      - name: Notifications
+        run: |
+          cargo build
+          scripts/notify-test target/debug/vortexwall
+
       # Real nftables, in a network namespace of its own.
       - name: Firewall
         run: |

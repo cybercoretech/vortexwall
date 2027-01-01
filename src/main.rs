@@ -8,6 +8,7 @@ mod history;
 mod lifts;
 mod net;
 mod nft;
+mod notify;
 mod state;
 mod tui;
 
@@ -90,6 +91,14 @@ struct Args {
     /// vortexwall-blocklists.timer once a day.
     #[arg(long)]
     update_blocklists: bool,
+
+    /// Send a message about every new ban, until stopped. Run by
+    /// vortexwall-notify.service.
+    #[arg(long)]
+    notify: bool,
+    /// Send a test message to every place in /etc/vortexwall/notify.toml.
+    #[arg(long)]
+    test_notify: bool,
 
     /// Create the nftables table/set/chain (idempotent) and exit, without
     /// starting the log-watching loop. For testing the firewall mechanism
@@ -533,6 +542,8 @@ async fn run_daemon(args: Args) -> io::Result<()> {
                             "[BANNED] {} for {length} (threshold {} reached)",
                             decision.net, cfg.threshold
                         );
+                        let record = engine.state().offenders.get(&decision.net);
+                        notify::record(&decision, record.map_or(1, |r| r.times), now);
                     }
                     Err(e) => eprintln!("[ERROR] failed to ban {}: {e}", decision.net),
                 }
@@ -567,6 +578,21 @@ async fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("[error] {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if args.notify || args.test_notify {
+        let done = if args.notify {
+            notify::run()
+        } else {
+            notify::test()
+        };
+        return match done {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[notify] {e}");
                 ExitCode::FAILURE
             }
         };
