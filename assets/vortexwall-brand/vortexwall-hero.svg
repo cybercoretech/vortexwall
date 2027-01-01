@@ -86,11 +86,11 @@
       <rect width="760" height="230" rx="6" fill="#0A0A11" stroke="#2a2a36"/>
       <circle cx="34" cy="34" r="4" fill="#4a4a5c"/><circle cx="726" cy="34" r="4" fill="#4a4a5c"/>
       <circle cx="34" cy="196" r="4" fill="#4a4a5c"/><circle cx="726" cy="196" r="4" fill="#4a4a5c"/>
-      <text x="34" y="52" fill="#8D8DA3" font-family="Space Mono" font-size="16" letter-spacing="2">VORTEXWALL --BANS</text>
+      <text x="34" y="52" fill="#8D8DA3" font-family="Space Mono" font-size="16" letter-spacing="2">VORTEXWALL LOG</text>
       <text x="34" y="98" fill="#FF2E88" font-family="Space Mono" font-size="20">[BANNED]</text>
-      <text x="164" y="98" fill="#F5F7FF" font-family="Space Mono" font-size="20">203.0.113.44 for 3600s (threshold 5 reached)</text>
+      <text x="164" y="98" fill="#F5F7FF" font-family="Space Mono" font-size="20">203.0.113.44 for 1h (threshold 5 reached)</text>
       <text x="34" y="130" fill="#FF2E88" font-family="Space Mono" font-size="20">[BANNED]</text>
-      <text x="164" y="130" fill="#F5F7FF" font-family="Space Mono" font-size="20">198.51.100.9 for 3600s (threshold 5 reached)</text>
+      <text x="164" y="130" fill="#F5F7FF" font-family="Space Mono" font-size="20">198.51.100.9 for 4h (threshold 5 reached)</text>
       <text x="34" y="170" fill="#454555" font-family="Space Mono" font-size="16">nftables prerouting · priority -300 · dropped pre-conntrack</text>
     </g>
 

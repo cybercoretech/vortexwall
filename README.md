@@ -7,11 +7,15 @@
 
 `Rust` · `nftables` · `systemd`
 
-**Active-blackholing firewall.** Tails auth logs, tracks per-IP failures in
-a sliding window, and drops the offender at the network level — before
-connection tracking even runs — once a threshold is crossed. Not a
-replacement for a real firewall (`ufw` handles that baseline); this is the
-"actively respond to bad behavior" layer on top of it.
+**Bans SSH attackers at the Linux firewall, without locking you out.**
+VortexWall reads your login logs and drops an address once it has failed too
+often, before the connection even reaches your other rules. It never bans your
+own network, spares addresses you recently logged in from, and can show you why
+anyone was banned.
+
+It works alongside your firewall rather than replacing it: `ufw` decides which
+ports are open, VortexWall decides who may no longer knock. See
+[how it compares](#%EF%B8%8F-how-it-compares) to fail2ban, CrowdSec and others.
 
 ## 📦 Install
 
@@ -50,10 +54,45 @@ gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercor
 - **Loopback and every private range (RFC1918 + link-local + IPv6 ULA + 100.64.0.0/10, which Tailscale uses) are hardcoded-unbannable**, regardless of config — can't be overridden, can't accidentally lock out a LAN you're on
 - `--dry-run`: full detection pipeline, zero nftables writes, zero root required — the way to validate real-traffic behavior with no risk
 
+## ⚖️ How it compares
+
+Checked on 2026-12-31 against each project's own documentation and source.
+"Not built in" means we found no such setting, not that it can't be scripted.
+Something wrong or out of date? [Open an issue](https://github.com/cybercoretech/vortexwall/issues).
+
+| | VortexWall 0.4 | [fail2ban](https://github.com/fail2ban/fail2ban) 1.1.1 | [fail2ban-rs](https://github.com/aejimmi/fail2ban-rs) 1.5.5 | [CrowdSec](https://docs.crowdsec.net) 1.8 | [SSHGuard](https://bitbucket.org/sshguard/sshguard) 2.6 |
+|---|---|---|---|---|---|
+| **Spares an address that logged in recently** | Yes, by default | Not built in | Not built in | Not built in | Not built in |
+| **Private networks** | Never banned, no setting can change it | You list them | You list them | Add-on whitelist (IPv4) | You list them |
+| **Attackers hopping within an IPv6 /64** | Banned as one, by default | Each address separately | Each address separately | Add-on | Setting |
+| **Trying it without banning** | Watch-only mode, self-undoing trial, replay | Test a filter on a log | Analyze a log | Simulation and replay | Backend that blocks nothing |
+| **Seeing what it does** | Terminal screens, `--why` | Command line | Command line | Command line, web console | Log, metrics files |
+| **Your own rules** | Plain text, tested against forged lines | Regular expressions | Regular expressions | YAML and patterns | Your own parser program |
+| **Longer bans for repeat offenders** | Yes | Setting | Yes | Setting | Yes |
+| **Shared blocklists** | Optional, download only | Can report bans to others | Planned | Yes, and shares the attacks you see unless you opt out | Not built in |
+| **Log formats included** | 5 | About 100 | 88 | Large online hub | SSH, mail, FTP, web and more |
+| **Active bans after a reboot** | Forgotten for now; the history is kept | Restored | Restored | Restored | Only permanent ones |
+| **Ban notifications** | No | Email and many more | Webhook | Slack, email and more | No |
+| **Runs on** | Linux with nftables and systemd | Linux, BSD, macOS | Linux with systemd | Linux, FreeBSD, Windows, Kubernetes | Linux, BSD, macOS |
+| **In distribution packages** | Not yet | Yes | Planned | Yes | Yes |
+
+**Choose VortexWall if** you run a Linux server or two, your main worry is
+locking yourself out, and you want to see what would happen before it happens.
+It's one program, and it sends nothing about you anywhere.
+
+**Choose another one if:**
+- You need many kinds of logs, email alerts, or something proven over many
+  years: **fail2ban**. VortexWall is young.
+- You have a fail2ban setup and want to keep its way of working without Python:
+  **fail2ban-rs**.
+- You run many servers, want a web firewall, or want to act on what thousands
+  of others see: **CrowdSec**.
+- You run BSD or macOS and want something small: **SSHGuard**.
+
 ## 🧩 Why a separate nftables table, not `ufw` rules
 
-This box's `iptables` is actually the `nf_tables` kernel backend already
-(`iptables v1.8.13 (nf_tables)`), so `ufw`'s rules and VortexWall's rules
+On most current distributions `iptables` already uses the `nf_tables` kernel
+backend (`iptables -V` tells you), so `ufw`'s rules and VortexWall's rules
 both ultimately run through nftables — as two independent tables, evaluated
 by hook priority. VortexWall's `prerouting` chain runs at priority `-300`
 (the "raw" tier), ahead of `ufw`'s filter-tier rules — a banned IP is
@@ -300,8 +339,7 @@ Wi-Fi). Manual use doesn't need it.
 
 ## 🛑 How to fully kill this
 
-Since this is explicitly a learning project ahead of setting up `fail2ban`
-for real:
+This removes the service and everything it put in the firewall:
 
 ```bash
 sudo systemctl disable --now vortexwall vortexwall-enforce vortexwall-blocklists.timer
