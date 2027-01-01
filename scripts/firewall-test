@@ -365,6 +365,26 @@ vw --block 192.0.2.1 --note "test" | grep -q "blocked for good" || fail "--block
 reaches && fail "--block didn't take effect at once"
 vw --why 192.0.2.1 | grep -q "blocked for good: .* test" || fail "--why doesn't know it is blocked by hand"
 vw --why 198.51.100.77 | grep -q "on the list .*mine.txt" || fail "--why doesn't name the list"
+"$bin" --why 192.0.2.1 --json --config "$work/config.toml" 2>/dev/null |
+    python3 -Ic 'import json, sys
+why = json.load(sys.stdin)
+assert why["ok"] and why["ban"] is None and why["by_hand"][0]["net"] == "192.0.2.1", why' ||
+    fail "--why --json is wrong"
+nft add element inet vortexwall blackhole '{ 198.51.100.40 timeout 100s }'
+"$bin" --bans --json --config "$work/config.toml" 2>/dev/null |
+    python3 -Ic 'import json, sys, time
+now = time.time(); bans = json.load(sys.stdin)
+ban, = [b for b in bans["bans"] if b["net"] == "198.51.100.40"]
+assert now + 90 < ban["until"] < now + 101, ban
+assert bans["blocked"][0]["net"] == "192.0.2.1" and bans["paused_until"] is None, bans' ||
+    fail "--bans --json is wrong"
+# Whether the service runs here depends on the machine, but the exit code must fit.
+health=$("$bin" --health --json --config "$work/config.toml" 2>/dev/null) && fine=true || fine=false
+[[ $health == *"\"ok\":$fine"* && $health == *'"blocked":1'* ]] || fail "--health --json is wrong: $health"
+"$bin" --bans --json --config "$work/nope.toml" >/dev/null 2>&1 || fail "--bans --json needs no config"
+answer=$("$bin" --check --json --config "$work/nope.toml" 2>/dev/null) && fail "--check --json accepts a missing config"
+[[ $answer == '{"error":'*'"ok":false'* ]] || fail "an error isn't JSON: $answer"
+pass "--json answers are right, errors too"
 vw --block 203.0.113.8 | grep -q "allowlist" || fail "blocked an address on the allowlist"
 vw --block 10.0.0.0/8 | grep -q "private" || fail "blocked a private range"
 pass "blocking by hand works at once, and --why names the reason"

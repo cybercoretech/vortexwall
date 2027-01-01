@@ -61,14 +61,15 @@ fn report_explains_a_ban_and_hides_control_characters() {
     let net = "2001:db8:1:2::/64".parse().unwrap();
     state.offenders.get_mut(&net).unwrap().evidence = vec!["bad \u{1b}[2J user".into()];
     let text = state
-        .explain(&"2001:db8:1:2::77".parse().unwrap(), 15)
+        .find(&"2001:db8:1:2::77".parse().unwrap())
+        .map(|(net, record)| record.explain(&net, 15))
         .unwrap();
     assert!(
         text.contains("2001:db8:1:2::/64") && text.contains("banned 2 times"),
         "{text}"
     );
     assert!(text.contains("bad") && !text.contains('\u{1b}'), "{text}");
-    assert!(state.explain(&"203.0.113.1".parse().unwrap(), 15).is_none());
+    assert!(state.find(&"203.0.113.1".parse().unwrap()).is_none());
 }
 
 #[test]

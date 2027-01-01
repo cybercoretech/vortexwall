@@ -2,7 +2,7 @@
 //! bar of the same width as the cards, with all text on the same left edge.
 
 use super::app::{App, Dialog, Near, Tab, Tone, HOURS, NEVER, TABS};
-use super::system::{Mode, Private};
+use super::system::{checks, Check, Mode};
 use crate::state::{duration, printable};
 use jiff::{tz::TimeZone, Timestamp};
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
@@ -751,108 +751,8 @@ fn draw_replay(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
 
 // --- Health ---------------------------------------------------------------
 
-#[derive(PartialEq)]
-enum Check {
-    Ok,
-    Problem,
-    Unknown,
-}
-
-fn checks(app: &App) -> Vec<(Check, String, String)> {
-    let system = &app.system;
-    let ok = |good: bool| if good { Check::Ok } else { Check::Problem };
-    let mut all = Vec::new();
-    let mut add = |check, name: &str, text: String| all.push((check, name.to_string(), text));
-
-    let boot = match system.at_boot {
-        true => "starts at boot",
-        false => "does not start at boot",
-    };
-    let (running, what) = match system.mode {
-        Mode::Enforcing => (true, format!("enforcing since {}, {boot}", system.since)),
-        Mode::DryRun => (
-            true,
-            format!("only watching since {}, {boot}", system.since),
-        ),
-        Mode::Stopped => (false, "not running".to_string()),
-    };
-    add(ok(running && system.at_boot), "Service", what);
-
-    match &system.config {
-        None => add(Check::Ok, "Config", "no file, using the defaults".into()),
-        Some(path) => {
-            let (who, trusted) = match system.config_trusted {
-                true => ("only root can change it", true),
-                false => ("others can change it, so no real bans", false),
-            };
-            add(ok(trusted), "Config", format!("{who}: {}", path.display()));
-        }
-    }
-    let mut filters: Vec<&str> = app.cfg.watch.iter().map(|w| w.filter.as_str()).collect();
-    filters.sort_unstable();
-    filters.dedup();
-    let filters = format!("{}: none could be fooled", filters.join(", "));
-    add(Check::Ok, "Filters", filters);
-
-    let Some(private) = &system.private else {
-        for name in ["Firewall table", "Ban history", "Blocklists"] {
-            add(Check::Unknown, name, "only root can check".into());
-        }
-        return all;
-    };
-    add_private(app, private, &mut add);
-    all
-}
-
-fn add_private(app: &App, private: &Private, add: &mut dyn FnMut(Check, &str, String)) {
-    let enforcing = app.system.mode == Mode::Enforcing;
-    let (check, text) = match &private.table {
-        Ok(true) => (Check::Ok, "in place".to_string()),
-        Ok(false) if enforcing => (Check::Problem, "missing; rebuilt within a minute".into()),
-        Ok(false) => (Check::Ok, "none, which is right when not enforcing".into()),
-        Err(e) => (
-            Check::Problem,
-            printable(e.lines().next().unwrap_or_default()),
-        ),
-    };
-    add(check, "Firewall table", text);
-    match &private.state {
-        Ok(state) => {
-            let n = state.offenders.len();
-            let some = if n == 1 { "address" } else { "addresses" };
-            add(Check::Ok, "Ban history", format!("{n} {some} on record"));
-        }
-        Err(e) => add(Check::Problem, "Ban history", printable(e)),
-    }
-    match &private.blocked {
-        Ok(entries) if entries.is_empty() => {}
-        Ok(entries) => add(
-            Check::Ok,
-            "Blocked by hand",
-            format!("{} listed", entries.len()),
-        ),
-        Err(e) => add(Check::Problem, "Blocked by hand", printable(e)),
-    }
-    for list in &private.lists {
-        let (check, text) = match (&list.entries, list.age) {
-            (Err(why), _) => (Check::Problem, printable(why)),
-            (Ok(entries), None) => (Check::Ok, format!("{entries} listed, your own file")),
-            // The timer runs daily; two days means it failed at least once.
-            (Ok(entries), Some(age)) => (
-                if age < 2 * 86_400 {
-                    Check::Ok
-                } else {
-                    Check::Problem
-                },
-                format!("{entries} listed, {} old", duration(age)),
-            ),
-        };
-        add(check, &list.name, text);
-    }
-}
-
 fn draw_health(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
-    let checks = checks(app);
+    let checks = checks(&app.cfg, &app.system);
     let logs = app.cfg.watch.len() as u16 + 3;
     // The list of checks may need the room more than the list of logs does.
     let top = (checks.len() as u16 + 3)

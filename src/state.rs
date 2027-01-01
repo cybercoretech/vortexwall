@@ -67,20 +67,28 @@ impl State {
         std::fs::rename(&tmp, path)
     }
 
-    /// Why an address is, or was last, banned. `None` if it never was.
-    pub fn explain(&self, ip: &IpAddr, now: u64) -> Option<String> {
-        let (net, record) = self.offenders.iter().find(|(net, _)| net.contains(ip))?;
-        let status = if record.until > now {
-            format!("ban ends in {}", duration(record.until - now))
+    /// The latest ban of an address. `None` if it never had one.
+    pub fn find(&self, ip: &IpAddr) -> Option<(Net, Record)> {
+        let mut records = self.offenders.iter();
+        let (net, record) = records.find(|(net, _)| net.contains(ip))?;
+        Some((*net, record.clone()))
+    }
+}
+
+impl Record {
+    /// Why this address is, or was last, banned.
+    pub fn explain(&self, net: &Net, now: u64) -> String {
+        let status = if self.until > now {
+            format!("ban ends in {}", duration(self.until - now))
         } else {
-            format!("last ban ended {} ago", duration(now - record.until))
+            format!("last ban ended {} ago", duration(now - self.until))
         };
-        let plural = if record.times == 1 { "time" } else { "times" };
-        let mut text = format!("{net}: banned {} {plural}, {status}\n", record.times);
-        for line in &record.evidence {
+        let plural = if self.times == 1 { "time" } else { "times" };
+        let mut text = format!("{net}: banned {} {plural}, {status}\n", self.times);
+        for line in &self.evidence {
             text.push_str(&format!("  {}\n", printable(line)));
         }
-        Some(text)
+        text
     }
 }
 
