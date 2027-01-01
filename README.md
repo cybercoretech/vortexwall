@@ -33,12 +33,15 @@ sudo dnf install https://github.com/cybercoretech/vortexwall/releases/latest/dow
 ```
 
 The packages come with 0.6.0 and later. They install the services too, but
-start nothing. To begin, without banning anyone yet:
+start nothing. To begin:
 
 ```bash
-sudo systemctl enable --now vortexwall
-sudo vortexwall --tui
+sudo vortexwall --guided-setup
 ```
+
+It looks at what runs on your computer, shows how many failed logins there were,
+asks a few questions and writes the config. Then it starts without banning
+anyone, so you can look first. See [Guided setup](#guided-setup).
 
 There is no package repository yet, so for a new version, run the same commands
 again. What was running is restarted in the same mode, and bans stay. Removing
@@ -63,6 +66,7 @@ gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercor
 ## 🚀 What it does
 
 - Watches failed logins on `sshd` and more than 30 other programs, from web and mail servers to Nextcloud, Jellyfin and Home Assistant, in the systemd journal, a log file or a container
+- **Guided setup** — finds your programs, asks a few questions, writes the config, and gives the service access to the logs it needs
 - **Your own filters** — plain text with placeholders, no regex. A filter that a made-up username could fool is refused
 - **Bots probing your website** (optional) — bans whoever keeps asking for `/.env`, `/wp-login.php` and other things you don't have
 - **Port scans** (optional) — bans strangers who try many ports, and tells you when a device on your own network does
@@ -261,7 +265,8 @@ the limits of each log.
 - **Vaultwarden believes the `X-Real-IP` header**, which anyone can send. Put
   it behind a proxy that sets that header, or set `IP_HEADER=none`.
   Otherwise a stranger can get any address banned.
-- **The service must be allowed to read the file.** Run
+- **The service must be allowed to read the file.** Guided setup does this for
+  you. By hand, run
   `sudo systemctl edit vortexwall vortexwall-enforce` and add the group that
   owns the log, for example:
   ```ini
@@ -579,6 +584,26 @@ is `false`, the command fails, and `error` says why. Times are seconds since
 `version` is 1. `evidence` has text that attackers wrote: escape it before you
 put it on a web page.
 
+### Guided setup
+
+```bash
+sudo vortexwall --guided-setup
+```
+
+1. **Finds** SSH, the programs above with a service or a log in the usual place,
+   and containers that log to the journal.
+2. **Warns** if a log shows your proxy or Cloudflare instead of your visitors,
+   and leaves it out unless you insist. `vortexwall --check` warns about this too.
+3. **Asks** what to watch, how strict to be, which addresses to never ban, and
+   whether you want blocklists. Enter takes the careful answer.
+4. **Shows** the config before it saves it. An older one is kept as
+   `config.toml.old1`.
+5. **Gives the service the group** that may read the logs, such as `adm`, and
+   starts it without banning anyone.
+
+If fail2ban is installed, it offers to take over its settings instead. With
+`--config my.toml` it only writes that file, and doesn't need root.
+
 ### As a service
 
 ```bash
@@ -662,6 +687,7 @@ either way — it's all in the one table `--teardown` deletes.
 - [x] Ban notifications
 - [x] Import of fail2ban's settings
 - [x] Port scans
+- [x] Guided setup
 - [x] Packages for Debian, Ubuntu, Fedora and RHEL
 
 ## 📄 License

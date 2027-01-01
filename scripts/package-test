@@ -33,7 +33,9 @@ echo "ok: installed"
 
 if [ -d /run/systemd/system ]; then
     ! runs vortexwall || fail "started by itself"
-    systemctl enable --now vortexwall
+    # Enter on every question, except fail2ban's settings.
+    { [ ! -d /etc/fail2ban ] || echo n; printf '\n%.0s' {1..40}; } | vortexwall --guided-setup
+    vortexwall --check
     sleep 2
     runs vortexwall || fail "dry-run doesn't run"
     echo "ok: dry-run"

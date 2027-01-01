@@ -5,6 +5,7 @@ mod detector;
 mod engine;
 mod filter;
 mod firewall;
+mod guide;
 mod history;
 mod import;
 mod json;
@@ -117,6 +118,12 @@ struct Args {
     /// Check the config and every filter it uses, and exit.
     #[arg(long)]
     check: bool,
+
+    /// Start here: looks at what this computer runs, asks a few questions, and
+    /// writes the config. Nothing changes before the end. Needs root, unless
+    /// --config names another file.
+    #[arg(long)]
+    guided_setup: bool,
 
     /// Print a config made from fail2ban's settings, and say what couldn't be
     /// carried over. Changes nothing. Reads /etc/fail2ban unless you give
@@ -331,6 +338,12 @@ fn check(args: &Args) -> io::Result<()> {
         };
         println!("[check] {}: {what}", cfg.label(index));
         println!("[check]   {}", limits(&cfg, index));
+        if let (Reader::Filter(filter), Some(watch)) = (reader, cfg.watch.get(index)) {
+            if let Some(warning) = guide::proxy_warning(&guide::failures(watch, filter)) {
+                println!("[check]   WARNING: {warning}");
+                println!("[check]   See {}", import::APPS);
+            }
+        }
     }
     for name in &cfg.blocklists {
         let (name, dir) = (name.as_str(), blocklist::default_dir());
@@ -686,6 +699,16 @@ async fn run(args: Args) -> ExitCode {
 
     if args.json || args.health {
         return report(&args);
+    }
+
+    if args.guided_setup {
+        return match guide::run(args.config.as_deref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("\n[setup] {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
 
     if let Some(dir) = &args.import_fail2ban {

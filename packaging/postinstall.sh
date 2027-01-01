@@ -18,13 +18,9 @@ if [ "$1" = 2 ] || { [ "$1" = configure ] && [ -n "$2" ]; }; then
 else
     cat <<'TEXT'
 
-VortexWall is installed, but not running yet. To start without banning anyone:
-  systemctl enable --now vortexwall
-  vortexwall --tui
-Then try real bans for 10 minutes:
-  vortexwall-toggle try
-Settings are optional: copy /usr/share/doc/vortexwall/config.example.toml to
-/etc/vortexwall/config.toml
+VortexWall is installed, but not running yet. It asks a few questions and
+starts without banning anyone:
+  vortexwall --guided-setup
 
 TEXT
 fi

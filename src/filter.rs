@@ -323,6 +323,11 @@ pub fn catalog() -> Vec<Choice> {
     [sshd, port_scan].into_iter().chain(others).collect()
 }
 
+/// Every filter in a file here, and where its log usually is.
+pub fn usual_logs() -> impl Iterator<Item = (&'static str, &'static str)> {
+    BUILT_IN.iter().map(|one| (one.name, one.source))
+}
+
 /// What a filter file contains.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

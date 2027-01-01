@@ -446,11 +446,11 @@ fn two_filters_on_one_log_are_told_apart() {
 #[test]
 fn scans_show_up_live_and_the_filter_can_be_found() {
     let mut app = app_with("", None);
-    app.line(1, "[scan] 192.168.88.10 tried 5 ports within 1m", NOW);
+    app.line(1, "[scan] 192.168.0.10 tried 5 ports within 1m", NOW);
     assert!(app
         .log
         .iter()
-        .any(|l| l.tag == "scan" && l.text.contains("192.168.88.10")));
+        .any(|l| l.tag == "scan" && l.text.contains("192.168.0.10")));
     let filter = app.filters.iter().find(|f| f.choice.name == "port-scan");
     let block = filter.unwrap().choice.block();
     assert_eq!(block, "[[watch]]\nfilter = \"port-scan\"");
