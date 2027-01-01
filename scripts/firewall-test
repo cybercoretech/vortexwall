@@ -244,7 +244,13 @@ filter = "nginx"
 [[watch]]
 file = "$work/app.log"
 filter = "myapp"
+[[watch]]
+file = "$work/strict.log"
+filter = "nginx"
+threshold = 2
+ban_secs = 120
 E
+: >"$work/strict.log"
 cat >"$work/filters.d/myapp.toml" <<'E'
 description = "My app"
 match = ["bad login <TEXT> from <IP>"]
@@ -281,6 +287,13 @@ grep -qE '"net":"198.51.100.21","secs":3600,"source":".*access.log","times":1' "
 grep -q 'bob' "$work/events/bans.jsonl" && fail "log text in an event"
 bans | grep -qE '6\.6\.6\.6|198\.51\.100\.99' && fail "banned a forged address"
 pass "log files are watched with built-in and custom filters"
+
+# A log with its own limits: 2 failures are enough, for 2 minutes.
+for log in access strict strict; do
+    echo '198.51.100.26 - bob [31/Dec/2026:23:05:03 +0000] "GET / HTTP/1.1" 401 180 "-" "-"' >>"$work/$log.log"
+done
+logged "[BANNED] 198.51.100.26 for 2m (threshold 2 reached)"
+pass "a log can have its own limits"
 
 # One endless line must not fill the memory, or hide what comes after it.
 reader=$(pgrep -P "$daemon")

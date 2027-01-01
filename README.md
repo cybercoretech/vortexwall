@@ -179,7 +179,20 @@ filter = "nginx"
 | `dovecot` | `service = "dovecot"` | Failed IMAP, POP3 and ManageSieve logins |
 | `vaultwarden` | `file`: Vaultwarden's `LOG_FILE` | Failed logins, admin tokens and 2FA codes |
 
-Failures on all watched logs add up per address.
+Failures on all watched logs add up per address, unless a log has limits of its
+own. Then it is counted apart, and its other limits stay the general ones:
+
+```toml
+[[watch]]
+file = "/var/log/nginx/access.log"
+filter = "nginx"
+threshold = 20
+window_secs = 300
+ban_secs = 600
+```
+
+A repeat offender is remembered across all logs. `vortexwall --check` lists
+the limits of each log.
 
 **Before you add one:**
 - **Behind a proxy or CDN,** the log may show the proxy's address instead of

@@ -9,7 +9,7 @@ use crate::config::{self, AppConfig};
 use crate::net::Net;
 use crate::state::{duration, printable};
 use ini::Ini;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -35,6 +35,14 @@ struct Watch {
     kind: &'static str,
     source: String,
     filter: &'static str,
+    /// Limits that differ from the general ones, as config lines.
+    own: Vec<(&'static str, u64)>,
+}
+
+impl Watch {
+    fn is_same_log(&self, other: &Watch) -> bool {
+        (self.kind, &self.source, self.filter) == (other.kind, &other.source, other.filter)
+    }
 }
 
 struct Limits {
@@ -42,17 +50,6 @@ struct Limits {
     findtime: u64,
     /// `None`: for good.
     bantime: Option<u64>,
-}
-
-impl Limits {
-    fn describe(&self) -> [(&'static str, String); 3] {
-        let forever = || "forever".to_string();
-        [
-            ("maxretry", self.maxretry.to_string()),
-            ("findtime", duration(self.findtime)),
-            ("bantime", self.bantime.map_or_else(forever, duration)),
-        ]
-    }
 }
 
 /// Reads jails one by one, noting what needs a look.
@@ -75,7 +72,7 @@ pub fn import(dir: &Path, has_unit: &dyn Fn(&str) -> bool) -> Result<Import, Str
         check: Vec::new(),
     };
 
-    let mut watches: Vec<Watch> = Vec::new();
+    let mut found: Vec<(String, Vec<Watch>)> = Vec::new();
     let (mut carried, mut skipped) = (Vec::new(), Vec::new());
     for jail in jails.iter().filter(|jail| *jail != "INCLUDES") {
         let enabled = from.get(jail, "enabled").unwrap_or_default();
@@ -83,12 +80,8 @@ pub fn import(dir: &Path, has_unit: &dyn Fn(&str) -> bool) -> Result<Import, Str
             continue;
         }
         match from.watches(jail) {
-            Ok(found) => {
-                for watch in found {
-                    if !watches.contains(&watch) {
-                        watches.push(watch);
-                    }
-                }
+            Ok(watches) => {
+                found.push((jail.clone(), watches));
                 carried.push(jail.clone());
             }
             Err(why) => skipped.push((jail.clone(), why)),
@@ -97,6 +90,7 @@ pub fn import(dir: &Path, has_unit: &dyn Fn(&str) -> bool) -> Result<Import, Str
     if carried.is_empty() && skipped.is_empty() {
         return Err(format!("no jail in {} is enabled", dir.display()));
     }
+    let mut watches: Vec<Watch> = Vec::new();
     if carried.is_empty() {
         let service = from.ssh_service();
         from.check.push(format!(
@@ -106,17 +100,33 @@ pub fn import(dir: &Path, has_unit: &dyn Fn(&str) -> bool) -> Result<Import, Str
             kind: "service",
             source: service,
             filter: config::SSHD,
+            own: Vec::new(),
         });
     }
 
-    // VortexWall has one set of limits. SSH is what most people tuned.
+    // The general limits. SSH is what most people tuned.
     let main = match carried.iter().find(|jail| *jail == "sshd") {
         Some(sshd) => sshd.clone(),
         None => carried.first().map_or("DEFAULT".to_string(), String::clone),
     };
     let limits = from.limits(&main);
-    from.compare(&carried, &limits, &main);
     let (ban_secs, growth) = from.ban_times(&main, limits.bantime);
+    for (jail, mut logs) in found {
+        if jail != main {
+            let own = from.own_limits(&jail, &limits, ban_secs, &growth);
+            logs.iter_mut().for_each(|watch| watch.own = own.clone());
+        }
+        for watch in logs {
+            match watches.iter().find(|w| w.is_same_log(&watch)) {
+                None => watches.push(watch),
+                Some(first) if first.own == watch.own => {}
+                Some(_) => from.note(format!(
+                    "{jail}: {} is already watched with other limits, so its own aren't used",
+                    watch.source
+                )),
+            }
+        }
+    }
     let allowlist = from.allowlist(&carried, &main);
     from.mail(&carried);
 
@@ -169,6 +179,7 @@ impl Importer<'_> {
                 kind: "service",
                 source,
                 filter,
+                own: Vec::new(),
             }])
         };
         match filter {
@@ -200,6 +211,7 @@ impl Importer<'_> {
                         kind: "file",
                         source,
                         filter: "vaultwarden",
+                        own: Vec::new(),
                     })
                     .collect())
             }
@@ -227,6 +239,7 @@ impl Importer<'_> {
                 kind: "file",
                 source,
                 filter: "nginx",
+                own: Vec::new(),
             })
             .collect()
     }
@@ -266,27 +279,39 @@ impl Importer<'_> {
         }
     }
 
-    /// Point out the limits that get lost.
-    fn compare(&mut self, jails: &[String], main: &Limits, main_jail: &str) {
-        let used = main.describe();
-        // (setting, its value) and the jails that had it.
-        let mut lost: BTreeMap<(&str, String), Vec<&str>> = BTreeMap::new();
-        for jail in jails {
-            let own = self.limits(jail).describe();
-            for (setting, used) in own.into_iter().zip(&used) {
-                if setting != *used {
-                    lost.entry(setting).or_default().push(jail);
-                }
+    /// What to set on a jail's logs because it differs from the general limits.
+    fn own_limits(
+        &mut self,
+        jail: &str,
+        general: &Limits,
+        general_ban: u64,
+        growth: &[u32],
+    ) -> Vec<(&'static str, u64)> {
+        let own = self.limits(jail);
+        let mut differs = Vec::new();
+        if own.maxretry != general.maxretry {
+            differs.push(("threshold", own.maxretry));
+        }
+        if own.findtime != general.findtime {
+            differs.push(("window_secs", own.findtime));
+        }
+        if own.bantime != general.bantime {
+            // Repeat offenders' bans must stay within a year too.
+            let longest = growth.iter().copied().max().unwrap_or(1).max(1);
+            let most = YEAR / u64::from(longest);
+            let secs = own.bantime.unwrap_or(YEAR).clamp(1, most);
+            if own.bantime != Some(secs) {
+                let had = own.bantime.map_or("forever".to_string(), duration);
+                self.note(format!(
+                    "{jail}: bans start at {} instead of {had}, because they grow up to a year",
+                    duration(secs)
+                ));
+            }
+            if secs != general_ban {
+                differs.push(("ban_secs", secs));
             }
         }
-        for ((key, had), jails) in lost {
-            let used = used.iter().find(|(name, _)| *name == key);
-            let used = used.map_or("", |(_, value)| value);
-            self.note(format!(
-                "{key}: VortexWall has one limit for all logs, {used} (from {main_jail}). You had {had} for {}",
-                jails.join(", ")
-            ));
-        }
+        differs
     }
 
     fn ban_times(&mut self, jail: &str, bantime: Option<u64>) -> (u64, Vec<u32>) {
@@ -462,6 +487,9 @@ fn write(
         if watch.filter != config::SSHD {
             text.push_str(&format!("filter = \"{}\"\n", watch.filter));
         }
+        for (setting, value) in &watch.own {
+            text.push_str(&format!("{setting} = {value}\n"));
+        }
     }
     text
 }
@@ -493,7 +521,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     }
     eprintln!("\nDifferent from fail2ban:");
     say("  A banned address is blocked completely, not only on one port.".to_string());
-    say("  Failures in all watched logs add up per address.".to_string());
+    say("  Failures add up per address over all logs without limits of their own.".to_string());
     if !result.check.is_empty() {
         eprintln!("\nPlease check:");
         for note in &result.check {
