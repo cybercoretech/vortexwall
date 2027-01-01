@@ -2,7 +2,7 @@
 //! what the program says apart from what a visitor says, as long as the
 //! address is taken from a field only the program fills in.
 
-use super::{Example, Pattern, Text};
+use super::{Example, Lists, Pattern, Text};
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -35,6 +35,7 @@ impl Json {
         ip: Option<&str>,
         matches: &[toml::Value],
         ignore: &[toml::Value],
+        lists: &Lists,
     ) -> Result<Self, String> {
         let name = ip.unwrap_or_default().to_lowercase();
         if name.contains("header") || name.contains("forwarded") {
@@ -43,7 +44,11 @@ impl Json {
                  Use the field with the address the program itself settled on"
             ));
         }
-        let compile = |all: &[toml::Value]| all.iter().map(fields).collect::<Result<_, _>>();
+        let compile = |all: &[toml::Value]| {
+            all.iter()
+                .map(|table| fields(table, lists))
+                .collect::<Result<_, _>>()
+        };
         let json = Self {
             ip: ip.map(str::to_string),
             matches: compile(matches)?,
@@ -142,14 +147,14 @@ fn find<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     })
 }
 
-fn fields(table: &toml::Value) -> Result<Fields, String> {
+fn fields(table: &toml::Value, lists: &Lists) -> Result<Fields, String> {
     let Some(table) = table.as_table() else {
         return Err(format!(
             "with format = \"json\", match and ignore take fields, like {{ status = 401 }}, not {table}"
         ));
     };
     let mut fields = Vec::new();
-    flatten("", table, &mut fields)?;
+    flatten("", table, lists, &mut fields)?;
     if fields.is_empty() {
         return Err("an empty match or ignore would fit every line".to_string());
     }
@@ -157,13 +162,18 @@ fn fields(table: &toml::Value) -> Result<Fields, String> {
 }
 
 /// `a.b = 1` and `"a.b" = 1` mean the same.
-fn flatten(prefix: &str, table: &toml::Table, fields: &mut Fields) -> Result<(), String> {
+fn flatten(
+    prefix: &str,
+    table: &toml::Table,
+    lists: &Lists,
+    fields: &mut Fields,
+) -> Result<(), String> {
     for (name, value) in table {
         let path = format!("{prefix}{name}");
         match value {
-            toml::Value::Table(inner) => flatten(&format!("{path}."), inner, fields)?,
+            toml::Value::Table(inner) => flatten(&format!("{path}."), inner, lists, fields)?,
             value => {
-                let want = Want::new(value).map_err(|e| format!("{path}: {e}"))?;
+                let want = Want::new(value, lists).map_err(|e| format!("{path}: {e}"))?;
                 fields.push((path, want));
             }
         }
@@ -172,16 +182,16 @@ fn flatten(prefix: &str, table: &toml::Table, fields: &mut Fields) -> Result<(),
 }
 
 impl Want {
-    fn new(value: &toml::Value) -> Result<Self, String> {
+    fn new(value: &toml::Value, lists: &Lists) -> Result<Self, String> {
         match value {
             toml::Value::Integer(n) => Ok(Want::Number(*n)),
             toml::Value::Boolean(b) => Ok(Want::Bool(*b)),
-            toml::Value::String(text) => match Pattern::parse(text)? {
+            toml::Value::String(text) => match Pattern::parse(text, lists)? {
                 (pattern, 0) => Ok(Want::Text(pattern)),
                 (pattern, _) => Ok(Want::Address(pattern, text.clone())),
             },
             toml::Value::Array(any) if !any.is_empty() => {
-                let any: Vec<Want> = any.iter().map(Want::new).collect::<Result<_, _>>()?;
+                let any: Vec<Want> = any.iter().map(|one| Want::new(one, lists)).collect::<Result<_, _>>()?;
                 if any.iter().any(Want::has_address) {
                     return Err("<IP> can't be used in a list".to_string());
                 }

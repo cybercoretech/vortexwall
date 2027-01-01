@@ -144,6 +144,16 @@ pub fn import(dir: &Path, has_unit: &dyn Fn(&str) -> bool) -> Result<Import, Str
 
 const APPS: &str = "https://github.com/cybercoretech/vortexwall/blob/main/docs/apps.md";
 
+/// Red Hat and Arch call it httpd.
+fn apache_log() -> &'static str {
+    let httpd = "/var/log/httpd/access_log";
+    if Path::new(httpd).exists() {
+        httpd
+    } else {
+        "/var/log/apache2/access.log"
+    }
+}
+
 fn file_watch(source: String, filter: &'static str) -> Watch {
     Watch {
         kind: "file",
@@ -205,12 +215,13 @@ impl Importer<'_> {
                 service(unit.to_string(), "postfix")
             }
             "nginx-http-auth" => Ok(self.web(jail, "nginx", "/var/log/nginx/access.log")),
-            "apache-auth" => {
-                // Red Hat and Arch call it httpd.
-                let usual = ["/var/log/httpd/access_log", "/var/log/apache2/access.log"];
-                let found = usual.into_iter().find(|f| Path::new(f).exists());
-                Ok(self.web(jail, "apache", found.unwrap_or(usual[1])))
+            "nginx-botsearch" => {
+                Ok(self.web(jail, "web-scanner", "/var/log/nginx/access.log"))
             }
+            "apache-botsearch" | "apache-noscript" => {
+                Ok(self.web(jail, "web-scanner", apache_log()))
+            }
+            "apache-auth" => Ok(self.web(jail, "apache", apache_log())),
             "traefik-auth" => Err(
                 "VortexWall reads Traefik's access log as JSON. Set accessLog.format to json, then add it, see \"Watching more than SSH\" in the README"
                     .to_string(),

@@ -242,6 +242,11 @@ service = "sshd"
 file = "$work/access.log"
 filter = "nginx"
 [[watch]]
+file = "$work/access.log"
+filter = "web-scanner"
+threshold = 2
+ban_secs = 180
+[[watch]]
 file = "$work/app.log"
 filter = "myapp"
 [[watch]]
@@ -288,7 +293,13 @@ done
 logged "[BANNED] 198.51.100.21 for 1h"
 logged "[BANNED] 198.51.100.22 for 1h"
 logged "[BANNED] 198.51.100.23 for 1h"
-grep -qE '"net":"198.51.100.21","secs":3600,"source":".*access.log","times":1' "$work/events/bans.jsonl" ||
+for path in .env wp-login.php; do
+    echo "198.51.100.31 - - [31/Dec/2026:23:05:03 +0000] \"GET /$path HTTP/1.1\" 404 153 \"-\" \"-\"" >>"$work/access.log"
+    echo "198.51.100.32 - - [31/Dec/2026:23:05:03 +0000] \"GET /$path HTTP/1.1\" 200 153 \"-\" \"-\"" >>"$work/access.log"
+done
+logged "[BANNED] 198.51.100.31 for 3m"
+grep -qF "[BANNED] 198.51.100.32" "$work/log" && fail "banned for a page that exists"
+grep -qE '"net":"198.51.100.21","secs":3600,"source":".*access.log \(nginx\)","times":1' "$work/events/bans.jsonl" ||
     fail "no event for the notifier: $(cat "$work/events/bans.jsonl")"
 grep -q 'bob' "$work/events/bans.jsonl" && fail "log text in an event"
 bans | grep -qE '6\.6\.6\.6|198\.51\.100\.99' && fail "banned a forged address"
@@ -317,9 +328,9 @@ mv "$work/access.log" "$work/access.log.1"
 : >"$work/access.log"
 sleep 1.5
 for _ in 1 2 3; do
-    echo '198.51.100.23 - bob [31/Dec/2026:23:05:03 +0000] "GET / HTTP/1.1" 401 180 "-" "-"' >>"$work/access.log"
+    echo '198.51.100.33 - bob [31/Dec/2026:23:05:03 +0000] "GET / HTTP/1.1" 401 180 "-" "-"' >>"$work/access.log"
 done
-logged "[BANNED] 198.51.100.23 for 1h"
+logged "[BANNED] 198.51.100.33 for 1h"
 pass "log rotation is followed"
 
 nft flush ruleset

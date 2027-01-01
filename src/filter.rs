@@ -12,6 +12,8 @@ mod json;
 use json::Json;
 use regex::Regex;
 use serde::Deserialize;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::Path;
 
@@ -19,6 +21,8 @@ use std::path::Path;
 /// formats has a file for each, and every one of them counts.
 struct BuiltIn {
     name: &'static str,
+    /// Where its log usually is, as a line of a `[[watch]]`.
+    source: &'static str,
     files: &'static [&'static str],
     /// For the `login-page` templates: the program, and its login page.
     login_page: Option<(&'static str, &'static str)>,
@@ -30,78 +34,141 @@ const LOGIN_PAGE: &[&str] = &[
     include_str!("../filters/login-page-traefik.toml"),
 ];
 
-const fn built_in(name: &'static str, files: &'static [&'static str]) -> BuiltIn {
-    BuiltIn {
-        name,
-        files,
-        login_page: None,
-    }
-}
-
-const fn login_page(name: &'static str, program: &'static str, page: &'static str) -> BuiltIn {
-    BuiltIn {
-        name,
-        files: LOGIN_PAGE,
-        login_page: Some((program, page)),
-    }
-}
-
 const BUILT_IN: &[BuiltIn] = &[
-    built_in("apache", &[include_str!("../filters/apache.toml")]),
-    built_in(
-        "authelia",
-        &[
+    BuiltIn {
+        name: "apache",
+        source: r#"file = "/var/log/apache2/access.log""#,
+        files: &[include_str!("../filters/apache.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "authelia",
+        source: r#"container = "authelia""#,
+        files: &[
             include_str!("../filters/authelia.toml"),
             include_str!("../filters/authelia-json.toml"),
         ],
-    ),
-    built_in("authentik", &[include_str!("../filters/authentik.toml")]),
-    built_in("caddy", &[include_str!("../filters/caddy.toml")]),
-    built_in("dovecot", &[include_str!("../filters/dovecot.toml")]),
-    login_page("forgejo", "Forgejo", "/user/login"),
-    login_page("gitea", "Gitea", "/user/login"),
-    built_in(
-        "grafana",
-        &[
+        login_page: None,
+    },
+    BuiltIn {
+        name: "authentik",
+        source: r#"container = "authentik-server-1""#,
+        files: &[include_str!("../filters/authentik.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "caddy",
+        source: r#"file = "/var/log/caddy/access.log""#,
+        files: &[include_str!("../filters/caddy.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "dovecot",
+        source: r#"service = "dovecot""#,
+        files: &[include_str!("../filters/dovecot.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "forgejo",
+        source: r#"file = "/srv/forgejo/gitea/log/access.log""#,
+        files: LOGIN_PAGE,
+        login_page: Some(("Forgejo", "/user/login")),
+    },
+    BuiltIn {
+        name: "gitea",
+        source: r#"file = "/srv/gitea/gitea/log/access.log""#,
+        files: LOGIN_PAGE,
+        login_page: Some(("Gitea", "/user/login")),
+    },
+    BuiltIn {
+        name: "grafana",
+        source: r#"file = "/var/log/grafana/grafana.log""#,
+        files: &[
             include_str!("../filters/grafana.toml"),
             include_str!("../filters/grafana-json.toml"),
         ],
-    ),
-    built_in(
-        "home-assistant",
-        &[include_str!("../filters/home-assistant.toml")],
-    ),
-    built_in(
-        "immich",
-        &[
+        login_page: None,
+    },
+    BuiltIn {
+        name: "home-assistant",
+        source: r#"file = "/srv/homeassistant/home-assistant.log""#,
+        files: &[include_str!("../filters/home-assistant.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "immich",
+        source: r#"container = "immich_server""#,
+        files: &[
             include_str!("../filters/immich.toml"),
             include_str!("../filters/immich-json.toml"),
         ],
-    ),
-    built_in("jellyfin", &[include_str!("../filters/jellyfin.toml")]),
-    built_in("nextcloud", &[include_str!("../filters/nextcloud.toml")]),
-    built_in("nginx", &[include_str!("../filters/nginx.toml")]),
-    built_in("postfix", &[include_str!("../filters/postfix.toml")]),
-    built_in("squid", &[include_str!("../filters/squid.toml")]),
-    built_in("traefik", &[include_str!("../filters/traefik.toml")]),
-    built_in(
-        "vaultwarden",
-        &[include_str!("../filters/vaultwarden.toml")],
-    ),
-    login_page("wordpress", "WordPress", "/wp-login.php"),
+        login_page: None,
+    },
+    BuiltIn {
+        name: "jellyfin",
+        source: r#"file = "/srv/jellyfin/config/log/vortexwall.json""#,
+        files: &[include_str!("../filters/jellyfin.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "nextcloud",
+        source: r#"file = "/srv/nextcloud/data/nextcloud.log""#,
+        files: &[include_str!("../filters/nextcloud.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "nginx",
+        source: r#"file = "/var/log/nginx/access.log""#,
+        files: &[include_str!("../filters/nginx.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "postfix",
+        source: r#"service = "postfix""#,
+        files: &[include_str!("../filters/postfix.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "squid",
+        source: r#"file = "/var/log/squid/access.log""#,
+        files: &[include_str!("../filters/squid.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "traefik",
+        source: r#"file = "/var/log/traefik/access.log""#,
+        files: &[include_str!("../filters/traefik.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "vaultwarden",
+        source: r#"file = "/srv/vaultwarden/vaultwarden.log""#,
+        files: &[include_str!("../filters/vaultwarden.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "web-scanner",
+        source: r#"file = "/var/log/nginx/access.log""#,
+        files: &[
+            include_str!("../filters/web-scanner.toml"),
+            include_str!("../filters/web-scanner-caddy.toml"),
+            include_str!("../filters/web-scanner-traefik.toml"),
+        ],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "wordpress",
+        source: r#"file = "/var/log/apache2/access.log""#,
+        files: LOGIN_PAGE,
+        login_page: Some(("WordPress", "/wp-login.php")),
+    },
 ];
 
 impl BuiltIn {
     fn load(&self) -> Result<Filter, String> {
         let mut all: Option<Filter> = None;
         for file in self.files {
-            let filter = match self.login_page {
-                None => Filter::load(self.name, file)?,
-                Some((program, page)) => {
-                    let text = file.replace("PROGRAM", program).replace("PAGE", page);
-                    Filter::load(self.name, &text)?
-                }
-            };
+            let filter = Filter::load(self.name, &self.fill_in(file))?;
             match &mut all {
                 None => all = Some(filter),
                 Some(all) => all.shapes.extend(filter.shapes),
@@ -109,6 +176,52 @@ impl BuiltIn {
         }
         all.ok_or_else(|| format!("filter \"{}\" is empty", self.name))
     }
+
+    fn fill_in(&self, file: &'static str) -> Cow<'static, str> {
+        match self.login_page {
+            None => file.into(),
+            Some((program, page)) => file
+                .replace("PROGRAM", program)
+                .replace("PAGE", page)
+                .into(),
+        }
+    }
+
+    fn description(&self) -> String {
+        let text = self.files.first().map(|file| self.fill_in(file));
+        text.and_then(|text| toml::from_str::<FilterFile>(&text).ok())
+            .map_or(String::new(), |file| file.description)
+    }
+}
+
+/// A filter to choose from.
+pub struct Choice {
+    pub name: String,
+    pub description: String,
+    /// Where its log usually is, as a line of a `[[watch]]`.
+    pub source: &'static str,
+}
+
+impl Choice {
+    /// What to add to the config.
+    pub fn block(&self) -> String {
+        format!("[[watch]]\n{}\nfilter = \"{}\"", self.source, self.name)
+    }
+}
+
+/// Every filter that comes with VortexWall.
+pub fn catalog() -> Vec<Choice> {
+    let sshd = Choice {
+        name: crate::config::SSHD.to_string(),
+        description: "Failed SSH logins".to_string(),
+        source: r#"service = "sshd""#,
+    };
+    let others = BUILT_IN.iter().map(|one| Choice {
+        name: one.name.to_string(),
+        description: one.description(),
+        source: one.source,
+    });
+    std::iter::once(sshd).chain(others).collect()
 }
 
 /// What a filter file contains.
@@ -127,6 +240,28 @@ struct FilterFile {
     ignore: Vec<toml::Value>,
     #[serde(default, rename = "example")]
     examples: Vec<Example>,
+    #[serde(default)]
+    lists: Lists,
+}
+
+/// Words of the filter's own: `<NAME>` stands for any of them.
+type Lists = BTreeMap<String, Vec<String>>;
+
+fn check_lists(lists: &Lists) -> Result<(), String> {
+    for (name, words) in lists {
+        let taken = PLACEHOLDERS.iter().any(|(p, _)| *p == format!("<{name}>"));
+        if taken || name.is_empty() || !name.bytes().all(|b| b.is_ascii_uppercase()) {
+            return Err(format!(
+                "a list can't be called \"{name}\"; use capital letters, and no name that is taken"
+            ));
+        }
+        if words.is_empty() || words.iter().any(String::is_empty) {
+            return Err(format!(
+                "the list {name} has nothing in it, or an empty word"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Default, Clone, Copy, PartialEq)]
@@ -167,15 +302,15 @@ struct Pattern {
 }
 
 impl Pattern {
-    fn new(text: &str) -> Result<Self, String> {
-        match Self::parse(text)? {
+    fn new(text: &str, lists: &Lists) -> Result<Self, String> {
+        match Self::parse(text, lists)? {
             (pattern, 1) => Ok(pattern),
             _ => Err(only_one_address(text)),
         }
     }
 
     /// The pattern, and how many addresses are in it.
-    fn parse(text: &str) -> Result<(Self, usize), String> {
+    fn parse(text: &str, lists: &Lists) -> Result<(Self, usize), String> {
         let (mut long, mut short) = ("(?s)^".to_string(), "(?s)^".to_string());
         let mut free_text = Vec::new();
         let mut addresses = 0;
@@ -197,8 +332,16 @@ impl Pattern {
                 continue;
             }
             if let Some(name) = unknown_placeholder(rest) {
+                if let Some(words) = lists.get(&name[1..name.len() - 1]) {
+                    let words: Vec<String> = words.iter().map(|w| regex::escape(w)).collect();
+                    let any = format!("(?:{})", words.join("|"));
+                    long.push_str(&any);
+                    short.push_str(&any);
+                    rest = &rest[name.len()..];
+                    continue;
+                }
                 return Err(format!(
-                    "{name} is not a placeholder; use <IP>, <NUM>, <TOKEN>, <SPACE> or <TEXT>"
+                    "{name} is not a placeholder; use <IP>, <NUM>, <TOKEN>, <SPACE>, <TEXT> or a list of your own"
                 ));
             }
             let literal = regex::escape(c.encode_utf8(&mut [0; 4]));
@@ -279,14 +422,20 @@ impl Filter {
         if file.matches.is_empty() {
             return Err("match is empty, so it would never find anything".to_string());
         }
+        check_lists(&file.lists)?;
         let shape = match (file.format, &file.ip) {
-            (Format::Text, None) => Shape::Text(Text::new(&file.matches, &file.ignore)?),
+            (Format::Text, None) => {
+                Shape::Text(Text::new(&file.matches, &file.ignore, &file.lists)?)
+            }
             (Format::Text, Some(_)) => {
                 return Err("ip = is for format = \"json\"; use <IP> in the text".to_string())
             }
-            (Format::Json, ip) => {
-                Shape::Json(Json::new(ip.as_deref(), &file.matches, &file.ignore)?)
-            }
+            (Format::Json, ip) => Shape::Json(Json::new(
+                ip.as_deref(),
+                &file.matches,
+                &file.ignore,
+                &file.lists,
+            )?),
         };
         let filter = Self {
             shapes: vec![shape],
@@ -324,10 +473,10 @@ impl Filter {
 }
 
 impl Text {
-    fn new(matches: &[toml::Value], ignore: &[toml::Value]) -> Result<Self, String> {
+    fn new(matches: &[toml::Value], ignore: &[toml::Value], lists: &Lists) -> Result<Self, String> {
         let compile = |patterns: &[toml::Value]| -> Result<Vec<Pattern>, String> {
             let text = |p: &toml::Value| match p.as_str() {
-                Some(text) => Pattern::new(text),
+                Some(text) => Pattern::new(text, lists),
                 None => Err(format!("{p}: fields need format = \"json\"")),
             };
             patterns.iter().map(text).collect()

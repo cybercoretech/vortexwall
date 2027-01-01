@@ -176,6 +176,15 @@ threshold = 10
 Logins through `xmlrpc.php` can't be told apart. Turn that off if you don't
 use it. Plugins that change the login page may need a filter of your own.
 
+## Any website: bots looking for holes
+
+The `web-scanner` filter catches bots that ask for `/.env`, `/wp-login.php` and
+other things you don't have. See
+[the README](../README.md#bots-probing-your-website).
+
+A site that answers every address with 200, as many single-page apps do, never
+refuses anything, so there is nothing to catch there.
+
 ## Squid
 
 ```toml

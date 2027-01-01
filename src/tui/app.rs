@@ -4,6 +4,7 @@ use super::system::{Mode, System};
 use super::MONTH;
 use crate::config::{AppConfig, WatchConfig};
 use crate::engine::{Action, Engine, Seen};
+use crate::filter::{self, Choice};
 use crate::history::{self, Entry, Login, Outcome};
 use crate::net::Net;
 use crate::reader::Reader;
@@ -22,13 +23,15 @@ pub enum Tab {
     Bans,
     Replay,
     Health,
+    Filters,
 }
 
-pub const TABS: [(Tab, &str); 4] = [
+pub const TABS: [(Tab, &str); 5] = [
     (Tab::Live, "Live"),
     (Tab::Bans, "Bans"),
     (Tab::Replay, "Replay"),
     (Tab::Health, "Health"),
+    (Tab::Filters, "Filters"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -106,6 +109,12 @@ impl Past {
     }
 }
 
+/// A filter, and the logs it is used on.
+pub struct Listed {
+    pub choice: Choice,
+    pub logs: Vec<String>,
+}
+
 /// An address on its way to a ban.
 #[derive(Debug, PartialEq)]
 pub struct Near {
@@ -155,9 +164,39 @@ pub struct App {
     pub trial: Trial,
     /// 0 to 2: failures, within, looking back.
     pub picked: usize,
+    pub filters: Vec<Listed>,
+    /// The chosen one on the Filters screen.
+    pub filter: usize,
     month: Option<Vec<Entry>>,
     pub untimed: Vec<String>,
     pub results: Option<Results>,
+}
+
+/// The filters in use first, then the others to choose from.
+fn filters(cfg: &AppConfig, readers: &[Reader]) -> Vec<Listed> {
+    let mut choices = filter::catalog();
+    // Filters of your own.
+    for (watch, reader) in cfg.watch.iter().zip(readers) {
+        if let Reader::Filter(own) = reader {
+            if !choices.iter().any(|c| c.name == watch.filter) {
+                choices.push(Choice {
+                    name: watch.filter.clone(),
+                    description: printable(&own.description),
+                    source: "",
+                });
+            }
+        }
+    }
+    let mut all: Vec<Listed> = choices
+        .into_iter()
+        .map(|choice| {
+            let uses = |w: &&WatchConfig| w.filter == choice.name;
+            let logs = cfg.watch.iter().filter(uses).map(|w| w.source()).collect();
+            Listed { choice, logs }
+        })
+        .collect();
+    all.sort_by_key(|f| f.logs.is_empty());
+    all
 }
 
 impl App {
@@ -171,6 +210,7 @@ impl App {
             logins,
             ..State::default()
         };
+        let filters = filters(&cfg, &readers);
         Self {
             trial: Self::current(&cfg, 7),
             engine: Engine::new(cfg.clone(), state),
@@ -188,6 +228,8 @@ impl App {
             today: false,
             selected: None,
             picked: 0,
+            filters,
+            filter: 0,
             month: None,
             untimed: Vec::new(),
             results: None,
@@ -233,7 +275,7 @@ impl App {
         let Some(seen) = reader.read(line) else {
             return;
         };
-        let tag = self.cfg.watch[index].source();
+        let tag = self.cfg.label(index);
         let tag = tag.rsplit('/').next().unwrap_or_default().to_string();
         let (ip, tone) = match seen {
             Seen::Login(ip) => (ip, Tone::Good),
@@ -315,7 +357,7 @@ impl App {
                     .last_source
                     .get(&(s.counter, s.net))
                     .map_or(String::new(), |index| {
-                        let source = self.cfg.watch[*index].source();
+                        let source = self.cfg.label(*index);
                         source.rsplit('/').next().unwrap_or_default().to_string()
                     }),
                 known: self.engine.is_trusted(&s.net, self.now),
@@ -351,7 +393,7 @@ impl App {
 
     /// How long a first ban from this log lasts.
     pub fn ban_secs(&self, source: &str) -> u64 {
-        let watch = self.cfg.watch.iter().position(|w| w.source() == source);
+        let watch = (0..self.cfg.watch.len()).find(|index| self.cfg.label(*index) == source);
         watch.map_or(self.cfg.ban_secs, |index| self.cfg.limits(index).ban_secs)
     }
 
@@ -434,7 +476,7 @@ impl App {
             KeyCode::Char('q') => return Some(Effect::Quit),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
             KeyCode::Char('p') => return self.pause_or_resume(),
-            KeyCode::Char(c @ '1'..='4') => self.tab = TABS[c as usize - '1' as usize].0,
+            KeyCode::Char(c @ '1'..='5') => self.tab = TABS[c as usize - '1' as usize].0,
             KeyCode::Tab => self.switch(1),
             KeyCode::BackTab => self.switch(TABS.len() - 1),
             KeyCode::Down | KeyCode::Char('j') => self.step(1),
@@ -501,6 +543,10 @@ impl App {
                 let at = self.selection(&bans).saturating_add_signed(by);
                 let at = at.min(bans.len().saturating_sub(1));
                 self.selected = bans.get(at).map(|(net, _)| *net);
+            }
+            Tab::Filters => {
+                let last = self.filters.len().saturating_sub(1);
+                self.filter = self.filter.saturating_add_signed(by).min(last);
             }
             Tab::Replay => self.picked = self.picked.saturating_add_signed(by).min(2),
             _ => {}

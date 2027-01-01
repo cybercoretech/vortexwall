@@ -36,8 +36,9 @@ gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercor
 
 ## 🚀 What it does
 
-- Watches failed logins on `sshd`, nginx, Postfix, Dovecot and Vaultwarden, from the systemd journal or a log file
+- Watches failed logins on `sshd` and 18 other programs, from web and mail servers to Nextcloud, Jellyfin and Home Assistant, in the systemd journal, a log file or a container
 - **Your own filters** — plain text with placeholders, no regex. A filter that a made-up username could fool is refused
+- **Bots probing your website** (optional) — bans whoever keeps asking for `/.env`, `/wp-login.php` and other things you don't have
 - **Shared blocklists** (optional) — drop addresses others already caught. Download-only: nothing is ever sent
 - Sliding-window per-IP failure tracking — N failed logins within a window. sshd logs several lines per bad login; it still counts once
 - **Forgery-resistant parsing** — usernames and disconnect messages are text the attacker chose, so every log line is matched whole and only the address sshd wrote itself is used
@@ -191,6 +192,7 @@ filter = "nginx"
 | `jellyfin` | `file`: an extra JSON log | Failed logins |
 | `nextcloud` | `file`: `nextcloud.log` | Failed logins |
 | `wordpress` | `file`: the web server's access log | Failed logins on `wp-login.php` |
+| `web-scanner` | `file`: any web server's access log | Bots trying `/.env`, `/wp-login.php` and the like, see below |
 
 **[Setting up each app](docs/apps.md)** has the block to copy for every app,
 and what to change in the app first.
@@ -226,6 +228,31 @@ the limits of each log.
   SupplementaryGroups=adm
   ```
 
+### Bots probing your website
+
+Most websites get a steady stream of requests for files and login pages they
+don't have. The `web-scanner` filter catches those. It is off until you add it,
+and can read the same log as another filter:
+
+```toml
+[[watch]]
+file = "/var/log/nginx/access.log"     # or Apache, Caddy (JSON), Traefik (JSON)
+filter = "web-scanner"
+threshold = 3
+window_secs = 3600
+ban_secs = 86400
+```
+
+Only requests your server refused (400, 403, 404, 410, 444) count, so a
+WordPress you really run isn't affected. The full list of addresses is in
+[web-scanner.toml](filters/web-scanner.toml). To change it, copy that file to
+`/etc/vortexwall/filters.d/my-scanner.toml`, edit it, and use
+`filter = "my-scanner"`.
+
+**Know the risk:** another website can hide such a link as a picture, and then
+its visitors ask your server for it without knowing. That's why this filter is
+optional. Keep the threshold above 1.
+
 ### Your own filters
 
 Create `/etc/vortexwall/filters.d/myapp.toml`, owned by root, and use
@@ -257,6 +284,16 @@ line = 'login ok for "bob" from 203.0.113.9'
 | `<TOKEN>` | One word the program itself writes: letters, digits and `. _ : / + = -` |
 | `<SPACE>` | One or more spaces |
 | `<TEXT>` | Anything. **Use it for whatever a visitor can choose**, like a username |
+
+**For a choice of words,** make a list with a name in capital letters. Here
+`<PAGE>` stands for either page:
+
+```toml
+match = ['<IP> was refused <PAGE>']
+
+[lists]
+PAGE = ["/admin", "/setup"]
+```
 
 **If your program logs JSON,** name the fields instead. Everything in one
 `[[match]]` has to fit:
@@ -344,6 +381,7 @@ sudo vortexwall --tui
 | **Bans** | Every ban, its time left, which log caught it and the lines behind it. `u` lifts one |
 | **Replay** | Your past logs run through other settings: how many addresses they would ban, and whether that includes one you log in from. Changes nothing |
 | **Health** | Whether the service, config, firewall table and blocklists are in order |
+| **Filters** | Every filter, which ones you use, and the lines to add for the others |
 
 `p` pauses, `?` lists the keys. Without root you get Live, Replay and part of
 Health, as far as your user may read the logs. Set `CYBERGRID_THEME` to use a

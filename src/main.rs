@@ -285,12 +285,12 @@ fn limits(cfg: &config::AppConfig, watch: usize) -> String {
 
 fn check(args: &Args) -> io::Result<()> {
     let (cfg, readers) = load_config(args, false)?;
-    for (index, (watch, reader)) in cfg.watch.iter().zip(&readers).enumerate() {
+    for (index, reader) in readers.iter().enumerate() {
         let what = match reader {
             Reader::Sshd => "sshd: failed SSH logins",
             Reader::Filter(filter) => &filter.description,
         };
-        println!("[check] {}: {what}", watch.source());
+        println!("[check] {}: {what}", cfg.label(index));
         println!("[check]   {}", limits(&cfg, index));
     }
     for name in &cfg.blocklists {
@@ -324,14 +324,16 @@ async fn run_daemon(args: Args) -> io::Result<()> {
         cfg.ban_growth,
         cfg.allowlist.len(),
         args.dry_run,
-        cfg.watch.iter().map(|w| w.source()).collect::<Vec<_>>()
+        (0..cfg.watch.len())
+            .map(|index| cfg.label(index))
+            .collect::<Vec<_>>()
     );
 
     for (index, watch) in cfg.watch.iter().enumerate() {
         if watch.has_own_limits() {
             println!(
                 "[Configuration] {}: {}",
-                watch.source(),
+                cfg.label(index),
                 limits(&cfg, index)
             );
         }
@@ -426,7 +428,7 @@ async fn run_daemon(args: Args) -> io::Result<()> {
                 cfg.max_bans_per_minute
             ),
             Some(Action::Ban(mut decision)) => {
-                decision.source = cfg.watch[watch].source();
+                decision.source = cfg.label(watch);
                 let length = state::duration(decision.secs);
                 let threshold = cfg.limits(watch).threshold;
                 if args.dry_run {

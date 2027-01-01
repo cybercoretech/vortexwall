@@ -152,6 +152,19 @@ impl AppConfig {
         }
     }
 
+    /// What to call one `[[watch]]`: its log, and its filter too if another
+    /// one reads the same log.
+    pub fn label(&self, watch: usize) -> String {
+        let Some(own) = self.watch.get(watch) else {
+            return String::new();
+        };
+        let source = own.source();
+        if self.watch.iter().filter(|w| w.source() == source).count() > 1 {
+            return format!("{source} ({})", own.filter);
+        }
+        source
+    }
+
     /// The limits for one `[[watch]]`.
     pub fn limits(&self, watch: usize) -> Limits {
         let general = self.general_limits();
