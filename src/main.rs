@@ -4,12 +4,14 @@ mod config;
 mod detector;
 mod engine;
 mod filter;
+mod history;
 mod net;
 mod nft;
 mod state;
+mod tui;
 
 use clap::Parser;
-use engine::{Action, Engine};
+use engine::{Action, Engine, Seen};
 use filter::Filter;
 use net::Net;
 use state::State;
@@ -52,6 +54,11 @@ struct Args {
     status: bool,
 
     // --- nftables management, independent of the systemd service ---
+    /// Open the terminal interface: who is close to a ban, every ban and why,
+    /// other settings tried on your past logs. Without root you can look at
+    /// the logs only.
+    #[arg(long)]
+    tui: bool,
     /// List currently banned IPs and exit.
     #[arg(long)]
     bans: bool,
@@ -61,6 +68,13 @@ struct Args {
     /// Remove one IP's ban immediately and exit.
     #[arg(long, value_name = "IP")]
     unban: Option<String>,
+    /// Let everyone in for this many minutes, banned or not. The bans still
+    /// running come back by themselves. A reboot ends a pause too.
+    #[arg(long, value_name = "MINUTES", value_parser = clap::value_parser!(u64).range(1..=1440))]
+    pause: Option<u64>,
+    /// End a pause now.
+    #[arg(long)]
+    resume: bool,
     /// Remove the entire vortexwall nftables table — every rule, every
     /// ban, gone — and exit. Stop the service first, or it rebuilds the table.
     #[arg(long)]
@@ -176,11 +190,14 @@ type Line = (usize, String);
 /// Follow one log for good, sending every line down `tx`. If the program
 /// doing the reading exits (which shouldn't happen), it is started again; a
 /// journal then continues where it stopped, so nothing in between is missed.
-async fn follow(index: usize, watch: config::WatchConfig, tx: mpsc::Sender<Line>) {
+/// `quiet` keeps it from printing over the terminal interface.
+async fn follow(index: usize, watch: config::WatchConfig, tx: mpsc::Sender<Line>, quiet: bool) {
     let source = watch.source();
     let mut since = unix_now();
     loop {
-        println!("[watch] following {source}");
+        if !quiet {
+            println!("[watch] following {source}");
+        }
         let mut command = match (&watch.service, &watch.file) {
             (None, Some(file)) => {
                 // -F keeps going when the log is rotated.
@@ -198,6 +215,9 @@ async fn follow(index: usize, watch: config::WatchConfig, tx: mpsc::Sender<Line>
                 c
             }
         };
+        if quiet {
+            command.stderr(std::process::Stdio::null());
+        }
         let child = command
             .stdout(std::process::Stdio::piped())
             .kill_on_drop(true)
@@ -220,9 +240,12 @@ async fn follow(index: usize, watch: config::WatchConfig, tx: mpsc::Sender<Line>
                     }
                 }
                 since = unix_now();
-                eprintln!("[watch] stopped following {source} — trying again in 10s");
+                if !quiet {
+                    eprintln!("[watch] stopped following {source} — trying again in 10s");
+                }
             }
-            Err(e) => eprintln!("[watch] couldn't follow {source}: {e}"),
+            Err(e) if !quiet => eprintln!("[watch] couldn't follow {source}: {e}"),
+            Err(_) => {}
         }
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
@@ -230,7 +253,10 @@ async fn follow(index: usize, watch: config::WatchConfig, tx: mpsc::Sender<Line>
 
 /// The message in one `journalctl -o json` entry, always as a single line.
 fn journal_message(entry: &[u8]) -> Option<String> {
-    let entry: serde_json::Value = serde_json::from_slice(entry).ok()?;
+    message_of(&serde_json::from_slice(entry).ok()?)
+}
+
+fn message_of(entry: &serde_json::Value) -> Option<String> {
     let message = match entry.get("MESSAGE")? {
         serde_json::Value::String(text) => text.clone(),
         // Anything that isn't clean UTF-8 arrives as a list of bytes.
@@ -298,6 +324,8 @@ struct Lists {
 struct Firewall {
     bans: bans::ActiveBans,
     lists: Lists,
+    /// When a pause ends, so a rebuilt table keeps it.
+    paused_until: u64,
 }
 
 /// Bring the blocklists in the firewall up to date: after a new download, a
@@ -336,6 +364,7 @@ fn refresh_lists(
 fn check_table(firewall: &mut Firewall) -> io::Result<()> {
     if nft::is_ready()? {
         firewall.bans.keep_only(&nft::list_banned()?);
+        firewall.paused_until = nft::paused()?.map_or(0, |left| unix_now() + left);
         return Ok(());
     }
     let restore = firewall.bans.remaining(unix_now());
@@ -344,6 +373,9 @@ fn check_table(firewall: &mut Firewall) -> io::Result<()> {
         restore.len()
     );
     nft::setup()?;
+    if let Some(left @ 1..) = firewall.paused_until.checked_sub(unix_now()) {
+        nft::pause(left)?;
+    }
     let lists = &firewall.lists;
     nft::set_blocklists(&lists.blocked, &lists.allowed)?;
     for (net, left) in restore {
@@ -417,9 +449,19 @@ fn load_config(args: &Args, enforce: bool) -> io::Result<(config::AppConfig, Vec
 }
 
 /// How to understand one watched log.
+#[derive(Clone)]
 enum Reader {
     Sshd,
     Filter(Filter),
+}
+
+impl Reader {
+    fn read(&self, line: &str) -> Option<Seen> {
+        match self {
+            Reader::Sshd => engine::read_sshd(line),
+            Reader::Filter(filter) => filter.parse(line).map(Seen::Failed),
+        }
+    }
 }
 
 fn check(args: &Args) -> io::Result<()> {
@@ -478,7 +520,7 @@ async fn run_daemon(args: Args) -> io::Result<()> {
     // Start tailing before reading the past, so no login falls in between.
     let (tx, mut rx) = mpsc::channel::<Line>(256);
     for (index, watch) in cfg.watch.iter().enumerate() {
-        tokio::spawn(follow(index, watch.clone(), tx.clone()));
+        tokio::spawn(follow(index, watch.clone(), tx.clone(), false));
     }
     drop(tx); // the loop below exits if all watchers die AND drop their senders
     learn_past_logins(&mut engine, &cfg).await;
@@ -520,12 +562,9 @@ async fn run_daemon(args: Args) -> io::Result<()> {
         };
 
         let now = unix_now();
-        let action = match &readers[index] {
-            Reader::Sshd => engine.handle(&line, now),
-            Reader::Filter(filter) => filter
-                .parse(&line)
-                .and_then(|ip| engine.failed_login(ip, &line, now)),
-        };
+        let action = readers[index]
+            .read(&line)
+            .and_then(|seen| engine.take(&seen, &line, now));
         match action {
             None => {}
             Some(Action::Protected(ip)) => println!(
@@ -539,7 +578,8 @@ async fn run_daemon(args: Args) -> io::Result<()> {
                 "[limit] {net} not banned: already {} bans this minute (max_bans_per_minute)",
                 cfg.max_bans_per_minute
             ),
-            Some(Action::Ban(decision)) => {
+            Some(Action::Ban(mut decision)) => {
+                decision.source = cfg.watch[index].source();
                 let length = state::duration(decision.secs);
                 if args.dry_run {
                     println!(
@@ -597,6 +637,16 @@ async fn main() -> ExitCode {
         };
     }
 
+    if args.tui {
+        return match tui::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[tui] {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     if args.teardown {
         return match nft::teardown() {
             Ok(()) => {
@@ -608,6 +658,27 @@ async fn main() -> ExitCode {
             }
             Err(e) => {
                 eprintln!("[teardown] failed: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if args.pause.is_some() || args.resume {
+        let done = match args.pause {
+            Some(minutes) => nft::pause(minutes * 60),
+            None => nft::resume(),
+        };
+        return match (done, args.pause) {
+            (Ok(()), Some(minutes)) => {
+                println!("[pause] everyone can connect for {minutes} minute(s) — end it sooner with --resume");
+                ExitCode::SUCCESS
+            }
+            (Ok(()), None) => {
+                println!("[pause] over — bans and blocklists apply again");
+                ExitCode::SUCCESS
+            }
+            (Err(e), _) => {
+                eprintln!("[pause] failed (needs root, and a VortexWall 0.4 or later that is enforcing): {e}");
                 ExitCode::FAILURE
             }
         };

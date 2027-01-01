@@ -113,6 +113,15 @@ fn age(path: &Path, now: SystemTime) -> Option<Duration> {
     Some(now.duration_since(modified).unwrap_or_default())
 }
 
+/// How long ago a list was last downloaded, and whether it is still in use.
+/// `None` if it never was. A list of several files is as old as its oldest.
+pub fn freshness(name: &str, dir: &Path, now: SystemTime) -> Option<(Duration, bool)> {
+    let files = find(name)?.files.iter();
+    let ages: Option<Vec<Duration>> = files.map(|(file, _)| age(&dir.join(file), now)).collect();
+    let oldest = ages?.into_iter().max()?;
+    Some((oldest, oldest <= MAX_AGE))
+}
+
 /// Download the chosen lists. One that fails keeps its previous copy.
 /// Returns how many failed.
 pub fn update(names: &[String], dir: &Path) -> usize {

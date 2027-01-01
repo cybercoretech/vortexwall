@@ -52,6 +52,7 @@ const PLACEHOLDERS: [(&str, &str); 4] = [
 /// One line shape. Kept twice, reading free text as long as possible and as
 /// short as possible: if the two disagree on the address, the line can be
 /// read two ways and must not get anyone banned.
+#[derive(Clone)]
 struct Pattern {
     longest: Regex,
     shortest: Regex,
@@ -124,6 +125,7 @@ fn unknown_placeholder(text: &str) -> Option<&str> {
     shouting.then(|| &text[..name.len() + 2])
 }
 
+#[derive(Clone)]
 pub struct Filter {
     pub description: String,
     matches: Vec<Pattern>,

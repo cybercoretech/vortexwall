@@ -1,0 +1,200 @@
+//! What already happened, read back from the logs, and what other settings
+//! would have made of it. Nothing here touches the firewall.
+
+use crate::config::{AppConfig, WatchConfig};
+use crate::detector;
+use crate::engine::{Action, Engine, Seen};
+use crate::net::Net;
+use crate::state::State;
+use jiff::{civil, tz::TimeZone, Timestamp};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::process::{Command, Stdio};
+
+/// Only the end of a bigger log file is read.
+const MAX_FILE: u64 = 100_000_000;
+
+/// One log line that matters, already read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Entry {
+    pub at: u64,
+    pub seen: Seen,
+}
+
+/// Hand every line of one log since `since` to `each`, with its time.
+/// Returns false if the log couldn't be read, or its lines have no times.
+pub fn read(watch: &WatchConfig, since: u64, until: u64, mut each: impl FnMut(u64, &str)) -> bool {
+    match (&watch.service, &watch.file) {
+        (None, Some(file)) => {
+            let Ok(mut file) = std::fs::File::open(file) else {
+                return false;
+            };
+            let size = file.metadata().map_or(0, |m| m.len());
+            let skipped = size.saturating_sub(MAX_FILE);
+            if file.seek(SeekFrom::Start(skipped)).is_err() {
+                return false;
+            }
+            let (mut lines, mut timed) = (0u64, 0u64);
+            for raw in BufReader::new(file.take(MAX_FILE)).split(b'\n') {
+                let Ok(raw) = raw else { break };
+                let line = String::from_utf8_lossy(&raw);
+                lines += 1;
+                if let Some(at) = line_time(&line) {
+                    timed += 1;
+                    if (since..=until).contains(&at) {
+                        each(at, &line);
+                    }
+                }
+            }
+            lines == 0 || timed > 0
+        }
+        _ => {
+            let child = Command::new("journalctl")
+                .args(["-u", &watch.source(), "-o", "json", "--all", "-q"])
+                .args(["--no-pager", "--output-fields=MESSAGE"])
+                .arg(format!("--since=@{since}"))
+                .arg(format!("--until=@{until}"))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn();
+            let Ok(mut child) = child else { return false };
+            if let Some(stdout) = child.stdout.take() {
+                for raw in BufReader::new(stdout).split(b'\n') {
+                    let Ok(raw) = raw else { break };
+                    if let Some((at, line)) = journal_entry(&raw) {
+                        each(at, &line);
+                    }
+                }
+            }
+            child.wait().is_ok()
+        }
+    }
+}
+
+fn journal_entry(raw: &[u8]) -> Option<(u64, String)> {
+    let entry: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    let micros: u64 = entry.get("__REALTIME_TIMESTAMP")?.as_str()?.parse().ok()?;
+    Some((micros / 1_000_000, crate::message_of(&entry)?))
+}
+
+/// When a line in a log file was written, for the two formats the built-in
+/// filters read from files: nginx's "[31/Dec/2026:23:05:03 +0000]" and
+/// Vaultwarden's "[2026-12-31 23:05:03.123]", which is in local time.
+fn line_time(line: &str) -> Option<u64> {
+    let mut brackets = line.split('[').skip(1).filter_map(|s| s.split(']').next());
+    let when = brackets.find_map(|text| {
+        if let Ok(t) = Timestamp::strptime("%d/%b/%Y:%H:%M:%S %z", text) {
+            return Some(t.as_second());
+        }
+        let local = civil::DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", text).ok()?;
+        Some(
+            local
+                .to_zoned_datetime(TimeZone::system())
+                .ok()?
+                .timestamp()
+                .as_second(),
+        )
+    })?;
+    when.try_into().ok()
+}
+
+/// What a set of settings would have done.
+#[derive(Debug, Default, PartialEq)]
+pub struct Outcome {
+    /// Addresses that failed at least once.
+    pub failed: usize,
+    pub banned: BTreeSet<Net>,
+    /// Would have been banned, if not for the lockout guard.
+    pub spared: BTreeSet<Net>,
+}
+
+/// Run the real engine over past log lines. Logins from before `since` still
+/// teach the lockout guard, as they would have.
+pub fn replay(cfg: &AppConfig, entries: &[Entry], since: u64) -> Outcome {
+    let mut engine = Engine::new(cfg.clone(), State::default());
+    let mut failed = BTreeSet::new();
+    let mut outcome = Outcome::default();
+    for entry in entries {
+        match entry.seen {
+            Seen::Login(_) => {}
+            _ if entry.at < since => continue,
+            Seen::Ssh(event) => {
+                failed.insert(engine.block(event.ip));
+            }
+            Seen::Failed(ip) => {
+                failed.insert(engine.block(ip));
+            }
+        }
+        match engine.take(&entry.seen, "", entry.at) {
+            Some(Action::Ban(ban)) => {
+                engine.confirm(&ban, entry.at);
+                outcome.banned.insert(ban.net);
+            }
+            Some(Action::Spared(net)) => {
+                outcome.spared.insert(net);
+            }
+            Some(Action::Protected(ip)) => {
+                failed.remove(&engine.block(ip));
+            }
+            _ => {}
+        }
+    }
+    outcome.failed = failed.len();
+    outcome
+}
+
+/// An address someone logged in from over SSH.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Login {
+    pub net: Net,
+    /// A private address, which is never banned.
+    pub private: bool,
+    /// Most failures inside one window, and when that was.
+    pub worst: usize,
+    pub at: u64,
+}
+
+/// Every address that logged in since `since`, the clumsiest first.
+pub fn logins(cfg: &AppConfig, entries: &[Entry], since: u64) -> Vec<Login> {
+    // Never reaches a ban, so failures keep adding up inside the window.
+    let endless = AppConfig {
+        threshold: usize::MAX,
+        ..cfg.clone()
+    };
+    let mut engine = Engine::new(endless, State::default());
+    let recent = entries.iter().filter(|e| e.at >= since);
+    let mut found: BTreeMap<Net, Login> = BTreeMap::new();
+    for entry in recent.clone() {
+        if let Seen::Login(ip) = entry.seen {
+            let net = engine.block(ip);
+            found.entry(net).or_insert(Login {
+                net,
+                private: detector::is_never_bannable(&ip),
+                worst: 0,
+                at: entry.at,
+            });
+        }
+    }
+    for entry in recent {
+        let ip = match entry.seen {
+            Seen::Login(_) => continue,
+            Seen::Ssh(event) => event.ip,
+            Seen::Failed(ip) => ip,
+        };
+        let net = engine.block(ip);
+        let Some(login) = found.get_mut(&net) else {
+            continue;
+        };
+        engine.take(&entry.seen, "", entry.at);
+        let failures = engine.tracker().failures(&net);
+        if failures > login.worst {
+            (login.worst, login.at) = (failures, entry.at);
+        }
+    }
+    let mut found: Vec<Login> = found.into_values().collect();
+    found.sort_by_key(|l| std::cmp::Reverse((l.worst, !l.private, l.at)));
+    found
+}
+
+#[cfg(test)]
+mod tests;

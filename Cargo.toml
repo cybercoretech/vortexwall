@@ -1,6 +1,6 @@
 [package]
 name = "vortexwall"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Watches auth logs and actively blackholes offending IPs via nftables"
 authors = ["Cybercore Tech <dev@cybercoretech.net>"]
@@ -13,6 +13,10 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 regex = "1"
+# The terminal interface.
+cybercore = { version = "0.8", default-features = false, features = ["fs"] }
+jiff = { version = "1.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 
 [[bin]]
 name = "vortexwall"

@@ -17,6 +17,7 @@ fn sample() -> State {
             times: 2,
             banned_at: 10,
             until: 20,
+            source: "sshd".into(),
             evidence: vec!["line".into()],
         },
     );
@@ -68,4 +69,17 @@ fn report_explains_a_ban_and_hides_control_characters() {
     );
     assert!(text.contains("bad") && !text.contains('\u{1b}'), "{text}");
     assert!(state.explain(&"203.0.113.1".parse().unwrap(), 15).is_none());
+}
+
+#[test]
+fn history_from_before_0_4_still_loads() {
+    let old = r#"{"offenders":{"203.0.113.9":{"times":2,"banned_at":1,"until":2,"evidence":[]}},"logins":{}}"#;
+    let state: State = serde_json::from_str(old).unwrap();
+    let record = &state.offenders[&"203.0.113.9".parse().unwrap()];
+    assert_eq!((record.times, record.source.as_str()), (2, ""));
+}
+
+#[test]
+fn log_text_cannot_steer_the_terminal() {
+    assert_eq!(printable("a\u{1b}[2Jb\u{202e}c\n"), "a?[2Jb?c?");
 }
