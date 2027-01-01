@@ -9,7 +9,8 @@ mod system;
 mod ui;
 
 use crate::config::WatchConfig;
-use crate::{follow, lifts, load_config, nft, unix_now, Args};
+use crate::reader::{follow, Line};
+use crate::{lifts, load_config, nft, unix_now, Args};
 use app::{App, Effect, Past};
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::DefaultTerminal;
@@ -74,7 +75,7 @@ pub fn run(args: &Args) -> io::Result<()> {
 fn event_loop(
     terminal: &mut DefaultTerminal,
     app: &mut App,
-    lines: &mut mpsc::Receiver<crate::Line>,
+    lines: &mut mpsc::Receiver<Line>,
     past: &std_mpsc::Receiver<Past>,
     config_path: Option<&std::path::Path>,
 ) -> io::Result<()> {

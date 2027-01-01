@@ -6,6 +6,7 @@ use crate::detector::{self, AuthEvent, FailureTracker, Kind};
 use crate::lifts::Lift;
 use crate::net::Net;
 use crate::state::{Record, State};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::net::IpAddr;
 
@@ -33,7 +34,7 @@ pub enum Action {
 }
 
 /// What one log line says, once read.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Seen {
     /// A successful SSH login.
     Login(IpAddr),
@@ -49,6 +50,14 @@ pub fn read_sshd(line: &str) -> Option<Seen> {
         Some(ip) => Some(Seen::Login(ip)),
         None => detector::parse(line).map(Seen::Ssh),
     }
+}
+
+/// Read a successful login, with its time, from a `journalctl -o short-unix`
+/// line.
+pub fn read_past_login(line: &str) -> Option<(IpAddr, u64)> {
+    let (prefix, message) = line.split_once(": ")?;
+    let when = prefix.split(['.', ' ']).next()?.parse().ok()?;
+    Some((detector::parse_login(message)?, when))
 }
 
 pub struct Engine {
@@ -246,16 +255,9 @@ impl Engine {
             .is_some_and(|last| last + self.cfg.trust_login_days * DAY > now)
     }
 
-    /// Learn from a login that happened before the daemon started, given as a
-    /// `journalctl -o short-unix` line.
-    pub fn learn_login(&mut self, line: &str) {
-        let login = line.split_once(": ").and_then(|(prefix, message)| {
-            let when = prefix.split(['.', ' ']).next()?.parse().ok()?;
-            Some((detector::parse_login(message)?, when))
-        });
-        if let Some((ip, when)) = login {
-            self.trust(ip, when);
-        }
+    /// Learn from a login that happened before the daemon started.
+    pub fn learn_login(&mut self, ip: IpAddr, when: u64) {
+        self.trust(ip, when);
     }
 
     /// Drop everything too old to matter, and keep the history bounded.

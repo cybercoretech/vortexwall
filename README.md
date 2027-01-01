@@ -45,6 +45,7 @@ gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercor
 - **Repeat offenders stay out longer** — 1 hour, then 4 hours, 1 day and 7 days, starting over after 30 quiet days
 - **Lockout guard** — an address that logged in successfully in the last 30 days is not banned automatically
 - **Bans survive a reboot** — with the time they had left, except any you lifted or have since allowlisted
+- **Log reading is locked away** — a separate process without firewall rights, sandboxed by the kernel
 - **IPv6 attackers can't hop** — failures are counted and banned per /64 block, not per address
 - **Tells you why** — `--why <ip>` shows the log lines behind a ban
 - **Terminal interface** — see who is close to a ban and why others are banned, and try other settings on your past logs
@@ -82,7 +83,7 @@ locking yourself out, and you want to see what would happen before it happens.
 It's one program, and it sends nothing about you anywhere.
 
 **Choose another one if:**
-- You need many kinds of logs, email alerts, or something proven over many
+- You need many kinds of logs, or something proven over many
   years: **fail2ban**. VortexWall is young.
 - You have a fail2ban setup and want to keep its way of working without Python:
   **fail2ban-rs**.

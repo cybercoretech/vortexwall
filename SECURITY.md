@@ -47,6 +47,18 @@ doesn't — read this before ever turning off `--dry-run`.
   history. Messages never contain log text. `notify.toml` is refused if others
   can read it, and its passwords never appear in the log or in the list of
   running programs.
+- **Holes in reading the logs.** Strangers choose what is in a log, so a
+  separate process reads it. It has no power over the firewall, and Linux's
+  Landlock stops it from writing files, opening TCP connections and
+  signalling the daemon. Older kernels enforce only
+  part of that, or none; it always loses its privileges, and the log says
+  how much is enforced. The daemon checks every report itself: the
+  allowlist, private ranges, recent logins and the ban limit always apply. A
+  hijacked reader could still report false failures or logins. The terminal
+  interface reads logs in its own process, without this protection.
+- **Lines made to slow it down or fill the memory.** Patterns are matched in
+  time that grows evenly with the line (no ReDoS), and lines over 256 KB are
+  skipped.
 - **Floods.** The number of tracked addresses and of new bans per minute
   are both capped.
 - **The ban history is private.** `/var/lib/vortexwall/state.json` holds log

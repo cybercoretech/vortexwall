@@ -129,10 +129,12 @@ fn a_forged_login_earns_no_trust() {
 #[test]
 fn past_logins_from_the_journal_count_as_trust() {
     let mut e = engine("");
-    e.learn_login(&format!(
+    let (ip, when) = read_past_login(&format!(
         "{}.123456 host sshd-session[42]: Accepted password for alice from {BAD} port 9 ssh2",
         NOW - DAY
-    ));
+    ))
+    .unwrap();
+    e.learn_login(ip, when);
     assert!(matches!(attack(&mut e, BAD, NOW), Action::Spared(_)));
 }
 

@@ -4,6 +4,7 @@
 use crate::config::{AppConfig, WatchConfig};
 use crate::detector;
 use crate::engine::{Action, Engine, Seen};
+use crate::lines::{Lines, MAX_LINE};
 use crate::net::Net;
 use crate::state::State;
 use jiff::{civil, tz::TimeZone, Timestamp};
@@ -35,9 +36,8 @@ pub fn read(watch: &WatchConfig, since: u64, until: u64, mut each: impl FnMut(u6
                 return false;
             }
             let (mut lines, mut timed) = (0u64, 0u64);
-            for raw in BufReader::new(file.take(MAX_FILE)).split(b'\n') {
-                let Ok(raw) = raw else { break };
-                let line = String::from_utf8_lossy(&raw);
+            each_line(file.take(MAX_FILE), |raw| {
+                let line = String::from_utf8_lossy(raw);
                 lines += 1;
                 if let Some(at) = line_time(&line) {
                     timed += 1;
@@ -45,7 +45,7 @@ pub fn read(watch: &WatchConfig, since: u64, until: u64, mut each: impl FnMut(u6
                         each(at, &line);
                     }
                 }
-            }
+            });
             lines == 0 || timed > 0
         }
         _ => {
@@ -59,22 +59,32 @@ pub fn read(watch: &WatchConfig, since: u64, until: u64, mut each: impl FnMut(u6
                 .spawn();
             let Ok(mut child) = child else { return false };
             if let Some(stdout) = child.stdout.take() {
-                for raw in BufReader::new(stdout).split(b'\n') {
-                    let Ok(raw) = raw else { break };
-                    if let Some((at, line)) = journal_entry(&raw) {
+                each_line(stdout, |raw| {
+                    if let Some((at, line)) = journal_entry(raw) {
                         each(at, &line);
                     }
-                }
+                });
             }
             child.wait().is_ok()
         }
     }
 }
 
+fn each_line(input: impl Read, mut each: impl FnMut(&[u8])) {
+    let mut input = BufReader::new(input);
+    let mut lines = Lines::new(MAX_LINE);
+    while let Ok(bytes @ [_, ..]) = input.fill_buf() {
+        lines.feed(bytes, &mut each);
+        let read = bytes.len();
+        input.consume(read);
+    }
+    lines.finish(each);
+}
+
 fn journal_entry(raw: &[u8]) -> Option<(u64, String)> {
     let entry: serde_json::Value = serde_json::from_slice(raw).ok()?;
     let micros: u64 = entry.get("__REALTIME_TIMESTAMP")?.as_str()?.parse().ok()?;
-    Some((micros / 1_000_000, crate::message_of(&entry)?))
+    Some((micros / 1_000_000, crate::reader::message_of(&entry)?))
 }
 
 /// When a line in a log file was written, for the two formats the built-in

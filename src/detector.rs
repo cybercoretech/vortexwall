@@ -6,13 +6,14 @@
 
 use crate::net::Net;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::OnceLock;
 
 /// What one sshd line says about the connection it belongs to. A single bad
 /// login logs several lines, so the tracker needs to tell them apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     /// One rejected credential. Every one counts.
     Attempt,
@@ -24,7 +25,7 @@ pub enum Kind {
 }
 
 /// One auth-failure line, tied to the client connection it came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthEvent {
     pub ip: IpAddr,
     pub port: u16,
@@ -140,7 +141,7 @@ struct Connection {
 
 /// How many log lines to keep per address, and how much of each.
 const EVIDENCE_LINES: usize = 10;
-const EVIDENCE_CHARS: usize = 300;
+pub const EVIDENCE_CHARS: usize = 300;
 
 #[derive(Default)]
 struct Offender {
