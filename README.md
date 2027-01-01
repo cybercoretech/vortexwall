@@ -39,7 +39,8 @@ gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercor
 - Watches failed logins on `sshd` and 18 other programs, from web and mail servers to Nextcloud, Jellyfin and Home Assistant, in the systemd journal, a log file or a container
 - **Your own filters** — plain text with placeholders, no regex. A filter that a made-up username could fool is refused
 - **Bots probing your website** (optional) — bans whoever keeps asking for `/.env`, `/wp-login.php` and other things you don't have
-- **Shared blocklists** (optional) — drop addresses others already caught. Download-only: nothing is ever sent
+- **Block for good** — an address or a whole range, with a note, by command or from a ban in the terminal interface
+- **Blocklists** (optional) — addresses others already caught, or lists of your own as a file or web address. Download-only: nothing is ever sent
 - Sliding-window per-IP failure tracking — N failed logins within a window. sshd logs several lines per bad login; it still counts once
 - **Forgery-resistant parsing** — usernames and disconnect messages are text the attacker chose, so every log line is matched whole and only the address sshd wrote itself is used
 - **Self-repairing** — if a firewall reload wipes the table, it is rebuilt within a minute with the remaining bans
@@ -72,7 +73,7 @@ Something wrong or out of date? [Open an issue](https://github.com/cybercoretech
 | **Seeing what it does** | Terminal screens, `--why` | Command line | Command line | Command line, web console | Log, metrics files |
 | **Your own rules** | Plain text, tested against forged lines | Regular expressions | Regular expressions | YAML and patterns | Your own parser program |
 | **Longer bans for repeat offenders** | Yes | Setting | Yes | Setting | Yes |
-| **Shared blocklists** | Optional, download only | Can report bans to others | Planned | Yes, and shares the attacks you see unless you opt out | Not built in |
+| **Shared blocklists** | Optional, download only, and any list of your own | Can report bans to others | Planned | Yes, and shares the attacks you see unless you opt out | Not built in |
 | **Programs it can watch** | 19 | About 100 | 88 | Large online hub | SSH, mail, FTP, web and more |
 | **Active bans after a reboot** | Restored | Restored | Restored | Restored | Only permanent ones |
 | **Ban notifications** | Email, ntfy, Discord, Slack, Telegram, Gotify, webhook | Email and many more | Webhook | Slack, email and more | No |
@@ -143,7 +144,7 @@ ipv6_prefix = 64               # IPv6 block size that counts as one attacker
 max_tracked = 10000            # most addresses remembered at once
 max_bans_per_minute = 120      # brake on new bans
 
-blocklists = []                # see "Shared blocklists"
+blocklists = []                # see "Blocklists"
 
 [[watch]]
 service = "sshd"               # "ssh" on Debian and Ubuntu
@@ -327,10 +328,32 @@ check is whether your program writes line breaks from a username into a log
 file as they are. If it does, a visitor can forge whole lines, so don't watch
 that file.
 
-## 🌐 Shared blocklists
+## 🌐 Blocklists
+
+### Block someone for good
+
+```bash
+sudo vortexwall --block 203.0.113.9 --note "scraper"
+sudo vortexwall --block 198.51.100.0/24
+sudo vortexwall --unblock 203.0.113.9
+```
+
+Or press `b` on a ban in the terminal interface. These go into
+`/etc/vortexwall/blocked.txt`, one per line with your note. You can edit that
+file or copy it to another server; changes are picked up within a minute, also
+without a restart.
+
+If the address logged in here recently, it might be yours, so `--block` asks
+for `--force`. Your allowlist always wins.
+
+### Lists
 
 ```toml
-blocklists = ["blocklist-de-ssh", "spamhaus-drop"]
+blocklists = [
+  "spamhaus-drop",                  # by name
+  "/etc/vortexwall/mine.txt",       # a file on this machine
+  "https://example.com/bans.txt",   # a file on the web, such as your own server
+]
 ```
 
 | Name | What it is |
@@ -338,15 +361,29 @@ blocklists = ["blocklist-de-ssh", "spamhaus-drop"]
 | `blocklist-de-ssh` | Addresses reported for SSH attacks in the last days, from [blocklist.de](https://www.blocklist.de) |
 | `spamhaus-drop` | Networks taken over or run by criminals, from the [Spamhaus DROP list](https://www.spamhaus.org/blocklists/do-not-route-or-peer/) |
 
+A list has one address or range per line. Anything behind it, like a comment or
+more columns, is ignored. `--check` shows how many entries each list has, and
+which lines can't be used. `--why <ip>` names the list an address is on.
+
+Lists from the web, including those two, are downloaded once a day. Needs `curl`:
+
 ```bash
 sudo systemctl enable --now vortexwall-blocklists.timer   # once a day
 sudo systemctl start vortexwall-blocklists.service        # and now
 ```
 
-Listed addresses are dropped entirely while VortexWall enforces. Your allowlist
-and anyone who logged in over SSH in the last 30 days always win over a list,
-private ranges on a list are ignored, and a list that hasn't been refreshed for
-7 days is no longer used. Needs `curl`.
+Listed addresses are dropped entirely while VortexWall enforces. To keep a bad
+list from doing harm:
+
+- Your allowlist and anyone who logged in over SSH in the last 30 days win over
+  a list.
+- Private addresses and absurdly large ranges on a list are ignored.
+- A web list must be `https://`, and isn't used once it is 7 days old.
+- A file must belong to root and be writable only by root.
+- An empty or broken download doesn't replace a good one.
+
+Only use lists you trust: whoever runs one decides who can't reach you. Keep
+files in `/etc/vortexwall`, because the service can't read home directories.
 
 ## 🔔 Ban notifications
 
@@ -378,12 +415,12 @@ sudo vortexwall --tui
 | Screen | What it shows |
 |---|---|
 | **Live** | Who is failing to log in right now and how close each address is to a ban, the last 24 hours, and the log |
-| **Bans** | Every ban, its time left, which log caught it and the lines behind it. `u` lifts one |
+| **Bans** | Every ban, its time left, which log caught it and the lines behind it. `u` lifts one, `b` makes it last for good |
 | **Replay** | Your past logs run through other settings: how many addresses they would ban, and whether that includes one you log in from. Changes nothing |
 | **Health** | Whether the service, config, firewall table and blocklists are in order |
 | **Filters** | Every filter, which ones you use, and the lines to add for the others |
 
-`p` pauses, `?` lists the keys. Without root you get Live, Replay and part of
+`p` pauses, `?` lists the keys. Without root you get Live, Replay, Filters and part of
 Health, as far as your user may read the logs. Set `CYBERGRID_THEME` to use a
 [Cybercore theme](https://cybercoretech.github.io/cybercore/).
 
@@ -423,6 +460,8 @@ vortexwall                        # real enforcement — needs CAP_NET_ADMIN (or
 | `--bans` | List currently-banned IPs (needs root) |
 | `--unban <ip>` | Lift the ban covering this address immediately |
 | `--why <ip>` | Show the log lines behind an address's latest ban (needs root) |
+| `--block <ip or range>` | Block it for good. `--note "why"` to remember the reason |
+| `--unblock <ip or range>` | Let it back in |
 | `--check` | Check the config and every filter in it, and exit |
 | `--import-fail2ban [dir]` | Print a config made from fail2ban's settings, and say what couldn't be carried over |
 | `--update-blocklists` | Download the chosen blocklists and exit (the timer does this) |
@@ -503,7 +542,7 @@ either way — it's all in the one table `--teardown` deletes.
 - [x] `--dry-run` for zero-risk validation
 - [x] CIDR ranges in `allowlist`
 - [x] Longer bans for repeat offenders, lockout guard, trial mode, signed releases
-- [x] More services than `sshd`, your own filters, shared blocklists
+- [x] More services than `sshd`, your own filters, blocklists
 - [x] Terminal interface, replay, pause
 - [x] Persistent ban history across restarts (in-progress failure counts are still forgotten)
 - [x] Restore active bans after a reboot

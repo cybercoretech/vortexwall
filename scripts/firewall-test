@@ -348,15 +348,43 @@ sed -i 's/from <IP>/from <IP> <TEXT>/; s/from 203.0.113.9"$/from 203.0.113.9 ok"
 grep -q "could fool this filter" "$work/log" || fail "no reason given"
 pass "refuses to start with a filter that can be fooled"
 
-echo 'threshold = 3' >"$work/config.toml"
+printf '198.51.100.77  # seen in the logs\nexample.com\n' >"$work/mine.txt"
+printf 'threshold = 3\nallowlist = ["203.0.113.8"]\nblocklists = ["%s"]\n' "$work/mine.txt" >"$work/config.toml"
+"$bin" --check --config "$work/config.toml" >"$work/log" 2>&1 || fail "--check rejected a list of your own"
+grep -q 'mine.txt: 1 listed' "$work/log" && grep -q 'not used: line 2: "example.com"' "$work/log" ||
+    fail "--check doesn't explain the list: $(cat "$work/log")"
 : >"$work/journal"
 start
+logged "[blocklists] blocking 1 listed"
+holds blocklist4 198.51.100.77 || fail "a list of your own isn't applied"
+pass "a file of your own works as a blocklist"
+
+vw() { "$bin" --config "$work/config.toml" "$@" 2>&1 || true; }
+reaches || fail "ping should work before blocking by hand"
+vw --block 192.0.2.1 --note "test" | grep -q "blocked for good" || fail "--block failed"
+reaches && fail "--block didn't take effect at once"
+vw --why 192.0.2.1 | grep -q "blocked for good: .* test" || fail "--why doesn't know it is blocked by hand"
+vw --why 198.51.100.77 | grep -q "on the list .*mine.txt" || fail "--why doesn't name the list"
+vw --block 203.0.113.8 | grep -q "allowlist" || fail "blocked an address on the allowlist"
+vw --block 10.0.0.0/8 | grep -q "private" || fail "blocked a private range"
+pass "blocking by hand works at once, and --why names the reason"
+
 reader=$(pgrep -P "$daemon")
 kill -9 "$reader"
 wait "$daemon" && fail "went on without its log reader"
 daemon=
 grep -q "log reader stopped" "$work/log" || fail "no reason given"
 start
+logged "[blocklists] blocking 2 listed"
+reaches && fail "an address blocked by hand came back after a restart"
+vw --unblock 192.0.2.1 | grep -q "can connect again" || fail "--unblock failed"
+kill "$daemon"
+wait "$daemon" 2>/dev/null || true
+chmod 666 "$work/mine.txt"
+start
+logged "[blocklists] not used: $work/mine.txt"
+reaches || fail "--unblock didn't let it back in"
+pass "it stays blocked after a restart, until --unblock; a list anyone can change isn't used"
 reader=$(pgrep -P "$daemon")
 kill -9 "$daemon"
 wait "$daemon" 2>/dev/null || true

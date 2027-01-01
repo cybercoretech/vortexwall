@@ -1,5 +1,5 @@
 use super::app::{App, Dialog, Effect, Past, Tab};
-use super::system::{Mode, Private, System};
+use super::system::{List, Mode, Private, System};
 use super::*;
 use crate::config::AppConfig;
 use crate::reader::Reader;
@@ -47,6 +47,7 @@ fn as_root(bans: &[(&str, u32)]) -> Private {
         paused_until: None,
         state: Ok(state),
         lists: vec![],
+        blocked: Ok(vec![]),
     }
 }
 
@@ -199,7 +200,7 @@ fn nothing_breaks_at_any_size() {
         let mut app = app_with("threshold = 15\nblocklists = [\"spamhaus-drop\"]", private);
         for width in [1, 2, 59, 60, 61, 73, 74, 89, 90, 91, 130] {
             for height in [1, 2, 15, 16, 17, 20, 23, 24, 25, 30, 31, 45] {
-                for key in ['1', '2', 'u', '3', '?', '4', '5', 'p'] {
+                for key in ['1', '2', 'u', 'b', '3', '?', '4', '5', 'p'] {
                     press(&mut app, KeyCode::Char(key));
                     screen(&app, (width, height));
                     press(&mut app, KeyCode::Esc);
@@ -274,6 +275,57 @@ fn unban_asks_first_and_follows_the_chosen_address() {
         Some(Effect::Unban(second))
     );
     assert_eq!(app.dialog, None);
+}
+
+#[test]
+fn a_ban_can_be_made_to_last_and_taken_back() {
+    let mut app = app();
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('b'));
+    let text = screen(&app, (100, 30)).join("\n");
+    assert!(text.contains("for good?"), "{text}");
+    let Some(Effect::Block(net, note)) = press(&mut app, KeyCode::Char('y')) else {
+        panic!("nothing blocked");
+    };
+    assert_eq!(note, "after 1 ban, by sshd");
+
+    let private = app.system.private.as_mut().unwrap();
+    private.blocked = Ok(vec![crate::blocked::Entry { net, note }]);
+    let text = screen(&app, (100, 30)).join("\n");
+    assert!(text.contains("Active bans (2)"), "listed once: {text}");
+    assert!(text.contains("never       for good    you"), "{text}");
+    assert!(text.contains("after 1 ban, by sshd"), "{text}");
+    press(&mut app, KeyCode::Char('b'));
+    assert_eq!(app.dialog, None, "already for good");
+    press(&mut app, KeyCode::Char('u'));
+    assert!(screen(&app, (100, 30)).join("\n").contains("Unblock"));
+    assert_eq!(
+        press(&mut app, KeyCode::Char('y')),
+        Some(Effect::Unblock(net))
+    );
+}
+
+#[test]
+fn health_shows_each_list() {
+    let mut private = as_root(&[]);
+    private.lists = vec![
+        List {
+            name: "/etc/mine.txt".into(),
+            entries: Ok(12),
+            age: None,
+        },
+        List {
+            name: "https://example.com/a.txt".into(),
+            entries: Err("8d old, too old to use".into()),
+            age: None,
+        },
+    ];
+    let mut app = app_with("", Some(private));
+    press(&mut app, KeyCode::Char('4'));
+    let text = screen(&app, (100, 30)).join("\n");
+    assert!(text.contains("12 listed, your own file"), "{text}");
+    assert!(text.contains("https://example.com/a.txt"), "{text}");
+    assert!(text.contains("too old to use"), "{text}");
 }
 
 #[test]

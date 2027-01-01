@@ -4,8 +4,9 @@
 
 use crate::engine::Engine;
 use crate::net::Net;
-use crate::{blocklist, config, nft, unix_now};
+use crate::{blocked, blocklist, config, nft, unix_now};
 use std::io;
+use std::path::Path;
 use std::time::SystemTime;
 
 /// The addresses blocklists block, and the ones they may not.
@@ -20,6 +21,8 @@ struct Lists {
 #[derive(Default)]
 pub struct Firewall {
     lists: Lists,
+    /// What was wrong with the lists, to report it once.
+    problems: Vec<String>,
     /// When a pause ends, so a rebuilt table keeps it.
     paused_until: u64,
 }
@@ -49,22 +52,43 @@ pub fn start(engine: &mut Engine, table_survived: bool) -> io::Result<()> {
 }
 
 /// Bring the blocklists in the firewall up to date: after a new download, a
-/// new login, or a rebuilt table.
+/// new login, an address blocked by hand, or a rebuilt table.
 pub fn refresh_lists(
     firewall: &mut Firewall,
     cfg: &config::AppConfig,
+    by_hand: &Path,
     engine: &Engine,
 ) -> io::Result<()> {
-    if cfg.blocklists.is_empty() {
-        return Ok(());
+    let (mut nets, mut problems) = blocklist::read(
+        &cfg.blocklists,
+        &blocklist::default_dir(),
+        SystemTime::now(),
+    );
+    let trusted = match by_hand.exists() {
+        true => config::check_trusted(by_hand).and_then(|()| blocked::read(by_hand)),
+        false => Ok(Vec::new()),
+    };
+    let by_hand: Vec<Net> = match trusted {
+        Ok(entries) => entries.iter().map(|e| e.net).collect(),
+        Err(e) => {
+            problems.push(e);
+            Vec::new()
+        }
+    };
+    nets.extend(&by_hand);
+    nets.sort_unstable();
+    nets.dedup();
+    for problem in problems.iter().filter(|p| !firewall.problems.contains(p)) {
+        eprintln!("[blocklists] not used: {problem}");
     }
+    firewall.problems = problems;
+
     let wanted = Lists {
-        blocked: blocklist::read(
-            &cfg.blocklists,
-            &blocklist::default_dir(),
-            SystemTime::now(),
-        ),
-        allowed: engine.never_blocked(unix_now()),
+        allowed: match nets.is_empty() {
+            true => Vec::new(),
+            false => engine.never_blocked(&by_hand, unix_now()),
+        },
+        blocked: nets,
     };
     if wanted == firewall.lists {
         return Ok(());

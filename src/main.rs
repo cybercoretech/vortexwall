@@ -1,3 +1,4 @@
+mod blocked;
 mod blocklist;
 mod config;
 mod detector;
@@ -72,6 +73,19 @@ struct Args {
     /// Remove one IP's ban immediately and exit.
     #[arg(long, value_name = "IP")]
     unban: Option<String>,
+    /// Block an address or range for good (needs root). It goes into
+    /// blocked.txt, next to the config.
+    #[arg(long, value_name = "IP or RANGE")]
+    block: Option<Net>,
+    /// Why, to remember it later.
+    #[arg(long, requires = "block", default_value = "")]
+    note: String,
+    /// Block it even though it logged in here recently.
+    #[arg(long, requires = "block")]
+    force: bool,
+    /// Take an address or range out of blocked.txt.
+    #[arg(long, value_name = "IP or RANGE")]
+    unblock: Option<Net>,
     /// Let everyone in for this many minutes, banned or not. The bans still
     /// running come back by themselves. A reboot ends a pause too.
     #[arg(long, value_name = "MINUTES", value_parser = clap::value_parser!(u64).range(1..=1440))]
@@ -98,7 +112,7 @@ struct Args {
     #[arg(long, value_name = "DIR", num_args = 0..=1, default_missing_value = "/etc/fail2ban")]
     import_fail2ban: Option<PathBuf>,
 
-    /// Download the shared blocklists chosen in the config and exit. Run by
+    /// Download the blocklists chosen in the config and exit. Run by
     /// vortexwall-blocklists.timer once a day.
     #[arg(long)]
     update_blocklists: bool,
@@ -294,9 +308,29 @@ fn check(args: &Args) -> io::Result<()> {
         println!("[check]   {}", limits(&cfg, index));
     }
     for name in &cfg.blocklists {
-        let one = std::slice::from_ref(name);
-        let count = blocklist::read(one, &blocklist::default_dir(), SystemTime::now()).len();
-        println!("[check] blocklist {name}: {count} entries downloaded");
+        let (name, dir) = (name.as_str(), blocklist::default_dir());
+        let label = blocklist::label(name);
+        match blocklist::load(name, &dir, SystemTime::now(), false) {
+            Ok(list) => {
+                println!("[check] blocklist {label}: {} listed", list.nets.len());
+                for line in list.skipped.iter().take(5) {
+                    println!("[check]   not used: {line}");
+                }
+                if let Some(more @ 1..) = list.skipped.len().checked_sub(5) {
+                    println!("[check]   and {more} more lines");
+                }
+            }
+            Err(why) => println!("[check] blocklist {label}: {why}"),
+        }
+        if name.starts_with('/') {
+            if let Err(why) = config::check_trusted(Path::new(name)) {
+                println!("[check]   {why}");
+            }
+        }
+    }
+    let by_hand = blocked::read(&blocked::path(args.config.as_deref())).map_err(invalid)?;
+    if !by_hand.is_empty() {
+        println!("[check] blocked by hand: {} listed", by_hand.len());
     }
     println!("[check] all good");
     Ok(())
@@ -312,6 +346,51 @@ fn update_blocklists(args: &Args) -> io::Result<()> {
         0 => Ok(()),
         failed => Err(io::Error::other(format!("{failed} download(s) failed"))),
     }
+}
+
+/// Every reason an address is blocked, or was.
+fn why(args: &Args, ip: &IpAddr) -> Result<String, String> {
+    let now = unix_now();
+    let mut text = (State::load(&state::default_path())?)
+        .explain(ip, now)
+        .unwrap_or_default();
+    let (cfg, _) = load_config(args, false).map_err(|e| e.to_string())?;
+    let mut listed = false;
+    for entry in blocked::read(&blocked::path(args.config.as_deref()))? {
+        if entry.net.contains(ip) {
+            listed = true;
+            text.push_str(&format!(
+                "{}: blocked for good: {}\n",
+                entry.net, entry.note
+            ));
+        }
+    }
+    for name in &cfg.blocklists {
+        let dir = blocklist::default_dir();
+        // --check reports a list that can't be used.
+        let list = blocklist::load(name, &dir, SystemTime::now(), false).unwrap_or_default();
+        if let Some(net) = list.nets.iter().find(|net| net.contains(ip)) {
+            listed = true;
+            text.push_str(&format!("{net}: on the list {}\n", blocklist::label(name)));
+        }
+    }
+    if listed && cfg.allowlist.iter().any(|net| net.contains(ip)) {
+        text.push_str("It can connect anyway: it is on the allowlist.\n");
+    }
+    if text.is_empty() {
+        text = format!("{ip} has no ban on record, and is on no list.\n");
+    }
+    Ok(text)
+}
+
+fn block_or_unblock(args: &Args) -> Result<String, String> {
+    let path = blocked::path(args.config.as_deref());
+    if let Some(net) = args.unblock {
+        return blocked::remove(&path, net);
+    }
+    let net = args.block.ok_or("nothing to block")?;
+    let (cfg, _) = load_config(args, false).map_err(|e| e.to_string())?;
+    blocked::add(&path, &cfg, net, &args.note, args.force)
 }
 
 async fn run_daemon(args: Args) -> io::Result<()> {
@@ -352,6 +431,7 @@ async fn run_daemon(args: Args) -> io::Result<()> {
     let loaded = load_state(&state_path, args.dry_run);
     let mut engine = Engine::new(cfg.clone(), loaded.clone());
 
+    let by_hand = blocked::path(args.config.as_deref());
     let path = args.config.clone().or_else(config::default_config_path);
     let (_reader, mut reports) = reader::start(path.as_deref(), args.dry_run, &cfg)?;
     let stopped = || io::Error::other("the log reader stopped, so nothing would be noticed");
@@ -400,7 +480,7 @@ async fn run_daemon(args: Args) -> io::Result<()> {
                 if !args.dry_run {
                     engine.forgive(&lifts::take(&state_dir));
                     let checked = firewall::check_table(&mut firewall, &mut engine)
-                        .and_then(|()| firewall::refresh_lists(&mut firewall, &cfg, &engine));
+                        .and_then(|()| firewall::refresh_lists(&mut firewall, &cfg, &by_hand, &engine));
                     if let Err(e) = checked {
                         eprintln!("[ERROR] nftables check failed: {e}");
                     }
@@ -610,16 +690,26 @@ async fn run(args: Args) -> ExitCode {
     }
 
     if let Some(ip) = &args.why {
-        return match State::load(&state::default_path()) {
-            Ok(state) => {
-                match state.explain(ip, unix_now()) {
-                    Some(text) => print!("{text}"),
-                    None => println!("{ip} has no ban on record."),
-                }
+        return match why(&args, ip) {
+            Ok(text) => {
+                print!("{text}");
                 ExitCode::SUCCESS
             }
             Err(e) => {
                 eprintln!("[why] {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if args.block.is_some() || args.unblock.is_some() {
+        return match block_or_unblock(&args) {
+            Ok(done) => {
+                println!("[block] {done}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("[block] {e}");
                 ExitCode::FAILURE
             }
         };
@@ -655,6 +745,13 @@ async fn run(args: Args) -> ExitCode {
         return match nft::unban(ip) {
             Ok(lifted) if lifted.is_empty() => {
                 println!("[unban] {ip} is not banned");
+                let by_hand = blocked::read(&blocked::path(args.config.as_deref()));
+                for entry in by_hand.iter().flatten().filter(|e| e.net.contains(&ip)) {
+                    println!(
+                        "[unban] it is blocked for good: use --unblock {}",
+                        entry.net
+                    );
+                }
                 ExitCode::SUCCESS
             }
             Ok(lifted) => {
