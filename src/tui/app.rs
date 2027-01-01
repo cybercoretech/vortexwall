@@ -86,7 +86,11 @@ impl Past {
                 // Beyond the watched logs are the daemon's own.
                 let seen = readers.get(index).map(|r| r.read(line));
                 if let Some(Some(seen)) = seen {
-                    past.entries.push(Entry { at, seen });
+                    past.entries.push(Entry {
+                        watch: index,
+                        at,
+                        seen,
+                    });
                 }
                 if today && (seen.is_none() || seen.flatten().is_some()) {
                     past.lines.push((at, index, line.to_string()));
@@ -107,6 +111,7 @@ impl Past {
 pub struct Near {
     pub net: Net,
     pub failures: usize,
+    pub threshold: usize,
     pub source: String,
     pub known: bool,
 }
@@ -137,7 +142,8 @@ pub struct App {
     pub log: VecDeque<LogLine>,
 
     engine: Engine,
-    last_source: HashMap<Net, usize>,
+    /// The log that last reported an address, for each of the engine's counts.
+    last_source: HashMap<(usize, Net), usize>,
     /// (time, which log) of each counted failure in the last day.
     failures: VecDeque<(u64, usize)>,
     /// (time, was it a ban) of the daemon's bans and spared addresses.
@@ -210,7 +216,7 @@ impl App {
         }
         for entry in &past.entries {
             if matches!(entry.seen, Seen::Login(_)) {
-                self.engine.take(&entry.seen, "", entry.at);
+                self.engine.take(entry.watch, &entry.seen, "", entry.at);
             }
         }
         self.untimed = past.untimed;
@@ -235,17 +241,18 @@ impl App {
             Seen::Failed(ip) => (ip, Tone::Plain),
         };
         let net = self.engine.block(ip);
-        let counted = self.engine.tracker().counted;
-        if let Some(Action::Ban(ban)) = self.engine.take(&seen, line, at) {
+        let counted = self.engine.counted();
+        if let Some(Action::Ban(ban)) = self.engine.take(index, &seen, line, at) {
             self.engine.confirm(&ban, at);
         }
         if tone == Tone::Plain {
             // One bad login can be several lines; show only what counts.
-            if self.engine.tracker().counted == counted {
+            if self.engine.counted() == counted {
                 return;
             }
             self.failures.push_back((at, index));
-            self.last_source.insert(net, index);
+            self.last_source
+                .insert((self.engine.counter(index), net), index);
         }
         self.push_log(at, tag, printable(line), tone);
     }
@@ -291,25 +298,33 @@ impl App {
             self.deeds.pop_front();
         }
         self.engine.prune(self.now);
-        let tracker = self.engine.tracker();
-        self.last_source.retain(|net, _| tracker.failures(net) > 0);
+        let engine = &self.engine;
+        self.last_source
+            .retain(|(counter, net), _| engine.failures(*counter, net) > 0);
     }
 
     /// Whoever is closest to a ban first.
     pub fn nearest(&self) -> Vec<Near> {
-        let mut near: Vec<Near> = (self.engine.tracker().standing())
-            .filter(|(_, failures)| *failures > 0)
-            .map(|(net, failures)| Near {
-                net,
-                failures,
-                source: self.last_source.get(&net).map_or(String::new(), |index| {
-                    let source = self.cfg.watch[*index].source();
-                    source.rsplit('/').next().unwrap_or_default().to_string()
-                }),
-                known: self.engine.is_trusted(&net, self.now),
+        let mut near: Vec<Near> = (self.engine.standing())
+            .filter(|s| s.failures > 0)
+            .map(|s| Near {
+                net: s.net,
+                failures: s.failures,
+                threshold: s.threshold,
+                source: self
+                    .last_source
+                    .get(&(s.counter, s.net))
+                    .map_or(String::new(), |index| {
+                        let source = self.cfg.watch[*index].source();
+                        source.rsplit('/').next().unwrap_or_default().to_string()
+                    }),
+                known: self.engine.is_trusted(&s.net, self.now),
             })
             .collect();
-        near.sort_by_key(|n| (std::cmp::Reverse(n.failures), n.net));
+        near.sort_by_key(|n| {
+            let left = n.threshold.saturating_sub(n.failures);
+            (left, std::cmp::Reverse(n.failures), n.net)
+        });
         near
     }
 
@@ -327,6 +342,17 @@ impl App {
 
     pub fn failures_on(&self, index: usize) -> usize {
         self.failures.iter().filter(|f| f.1 == index).count()
+    }
+
+    /// Some log doesn't follow the general limits.
+    pub fn limits_vary(&self) -> bool {
+        self.cfg.watch.iter().any(|w| w.has_own_limits())
+    }
+
+    /// How long a first ban from this log lasts.
+    pub fn ban_secs(&self, source: &str) -> u64 {
+        let watch = self.cfg.watch.iter().position(|w| w.source() == source);
+        watch.map_or(self.cfg.ban_secs, |index| self.cfg.limits(index).ban_secs)
     }
 
     /// (bans, spared) in the last day.

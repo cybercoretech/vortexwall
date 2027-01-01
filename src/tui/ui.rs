@@ -281,10 +281,11 @@ fn draw_nearest(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
     } else {
         "failures"
     };
-    let limit = format!(
-        "{threshold} {times} in {} is a ban",
-        minutes(app.cfg.window_secs)
-    );
+    let window = minutes(app.cfg.window_secs);
+    let limit = match app.limits_vary() {
+        true => format!("{threshold} in {window} is a ban, some logs vary"),
+        false => format!("{threshold} {times} in {window} is a ban"),
+    };
     text(frame, rule, [Line::styled(limit, t.muted())]);
 
     let near = app.nearest();
@@ -323,6 +324,7 @@ fn draw_nearest(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
         frame,
         count,
         column("failures", &|n| {
+            let threshold = n.threshold;
             let color = if n.failures + 1 >= threshold {
                 t.ban
             } else {
@@ -533,7 +535,7 @@ fn draw_bans(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
     };
     let steps = &app.cfg.ban_growth;
     let step = (record.times as usize).min(steps.len() - 1);
-    let next = duration(app.cfg.ban_secs * u64::from(steps[step]));
+    let next = duration(app.ban_secs(&record.source) * u64::from(steps[step]));
     let notes = [
         Line::styled(format!("The next ban would last {next}."), t.muted()),
         Line::styled(
@@ -599,6 +601,10 @@ fn draw_replay(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
     lines.push(Line::raw(""));
     lines.push(Line::styled("Uses your real logs.", t.muted()));
     lines.push(Line::styled("Changes nothing.", t.muted()));
+    if app.limits_vary() {
+        lines.push(Line::styled("Logs with their own", t.muted()));
+        lines.push(Line::styled("limits keep them.", t.muted()));
+    }
     text(frame, inner, lines);
 
     let happened = card(frame, t, "What would have happened", right);

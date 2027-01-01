@@ -38,8 +38,7 @@ pub fn run(args: &Args) -> io::Result<()> {
     watches.extend(
         ["vortexwall", "vortexwall-enforce"].map(|unit| WatchConfig {
             service: Some(unit.to_string()),
-            file: None,
-            filter: String::new(),
+            ..WatchConfig::default()
         }),
     );
     let (line_tx, mut lines) = mpsc::channel(256);

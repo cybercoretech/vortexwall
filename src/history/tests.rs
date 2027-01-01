@@ -16,6 +16,7 @@ fn fail(ip: &str, at: u64) -> Entry {
     );
     Entry {
         at,
+        watch: 0,
         seen: read_sshd(&line).unwrap(),
     }
 }
@@ -23,6 +24,7 @@ fn fail(ip: &str, at: u64) -> Entry {
 fn login(ip: &str, at: u64) -> Entry {
     Entry {
         at,
+        watch: 0,
         seen: Seen::Login(ip.parse().unwrap()),
     }
 }
@@ -71,6 +73,22 @@ fn logins_show_the_worst_run_of_failures() {
 }
 
 #[test]
+fn a_replay_keeps_to_each_logs_own_limits() {
+    let cfg = cfg("[[watch]]\nservice = 'sshd'\n[[watch]]\nservice = 'web'\nthreshold = 2");
+    let on_web = |mut entry: Entry| {
+        entry.watch = 1;
+        entry
+    };
+    let mut past = burst("198.51.100.50", 4, NOW);
+    past.extend(burst("203.0.113.9", 2, NOW).into_iter().map(on_web));
+    past.push(on_web(fail("198.51.100.50", NOW + 9)));
+    past.push(login("198.51.100.50", NOW + 10));
+    assert_eq!(replay(&cfg, &past, 0).banned, nets(&["203.0.113.9"]));
+    // 4 of 5 is closer to a ban than 1 of 2.
+    assert_eq!(logins(&cfg, &past, 0)[0].worst, 4);
+}
+
+#[test]
 fn log_files_are_read_with_their_own_times() {
     assert_eq!(
         line_time(r#"1.2.3.4 - bob [31/Dec/2026:23:05:03 +0100] "GET / HTTP/1.1" 401 1"#),
@@ -105,6 +123,7 @@ fn a_file_without_times_is_reported_not_guessed() {
         service: None,
         file: Some(path.clone()),
         filter: "x".into(),
+        ..WatchConfig::default()
     };
     let mut lines = 0;
     assert!(!read(&watch, 0, NOW, |_, _| lines += 1));
