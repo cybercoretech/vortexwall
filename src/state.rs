@@ -30,11 +30,14 @@ pub struct State {
 }
 
 /// systemd passes the service's own directory in `$STATE_DIRECTORY`.
-pub fn default_path() -> PathBuf {
+pub fn default_dir() -> PathBuf {
     std::env::var_os("STATE_DIRECTORY")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/var/lib/vortexwall"))
-        .join("state.json")
+}
+
+pub fn default_path() -> PathBuf {
+    default_dir().join("state.json")
 }
 
 impl State {

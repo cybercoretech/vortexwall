@@ -222,3 +222,79 @@ fn blocklists_spare_the_allowlist_and_recent_logins() {
     assert_eq!(spared(NOW + 1), ["203.0.113.0/24", "198.51.100.7"]);
     assert_eq!(spared(NOW + 31 * DAY), ["203.0.113.0/24"]);
 }
+
+fn net(s: &str) -> Net {
+    s.parse().unwrap()
+}
+
+#[test]
+fn unexpired_bans_are_put_back_with_their_time_left() {
+    let mut e = engine("");
+    ban(&mut e, BAD, NOW);
+    assert_eq!(e.active_bans(NOW + 600), vec![(net(BAD), 3000)]);
+    assert!(e.active_bans(NOW + 3600).is_empty());
+}
+
+// Without a battery-backed clock a machine starts up in the past.
+#[test]
+fn a_clock_that_went_back_does_not_lengthen_a_ban() {
+    let mut e = engine("");
+    ban(&mut e, BAD, NOW);
+    assert_eq!(e.active_bans(NOW - 90 * DAY), vec![(net(BAD), 3600)]);
+}
+
+#[test]
+fn a_lifted_ban_is_over_but_still_counts_as_history() {
+    let mut e = engine("");
+    ban(&mut e, BAD, NOW);
+    ban(&mut e, "198.51.100.7", NOW);
+    let lift = |at, net| Lift { at, net };
+
+    e.forgive(&[lift(NOW + 60, Some(net(BAD)))]);
+    assert_eq!(e.active_bans(NOW + 60), vec![(net("198.51.100.7"), 3540)]);
+    assert_eq!(ban(&mut e, BAD, NOW + 120).1, 4 * 3600, "the 2nd ban");
+
+    // Noticed late: the newer ban must stay.
+    e.forgive(&[lift(NOW + 60, Some(net(BAD)))]);
+    assert_eq!(e.active_bans(NOW + 120).len(), 2);
+
+    e.forgive(&[lift(NOW + 180, None)]);
+    assert!(e.active_bans(NOW + 180).is_empty());
+}
+
+#[test]
+fn a_ban_missing_from_the_firewall_is_over() {
+    let mut e = engine("");
+    ban(&mut e, BAD, NOW);
+    ban(&mut e, "198.51.100.7", NOW);
+    e.keep_only(&[net(BAD)], NOW + 60);
+    assert_eq!(e.active_bans(NOW + 60), vec![(net(BAD), 3540)]);
+}
+
+#[test]
+fn allowlisted_and_known_addresses_are_not_put_back() {
+    let mut e = engine("");
+    ban(&mut e, BAD, NOW);
+    ban(&mut e, "198.51.100.7", NOW);
+    let cfg = toml::from_str("allowlist = [\"203.0.113.0/24\"]").unwrap();
+    let mut e = Engine::new(cfg, e.state().clone());
+    assert_eq!(e.active_bans(NOW).len(), 1);
+    e.handle(
+        "Accepted password for alice from 198.51.100.7 port 1 ssh2",
+        NOW,
+    );
+    assert!(e.active_bans(NOW).is_empty());
+}
+
+#[test]
+fn a_damaged_history_can_not_ban_a_private_address() {
+    let mut e = engine("");
+    ban(&mut e, BAD, NOW);
+    let mut state = e.state().clone();
+    let record = state.offenders[&net(BAD)].clone();
+    for wrong in ["192.168.1.5", "fd00:1:2:3::/64", "0.0.0.0/0"] {
+        state.offenders.insert(net(wrong), record.clone());
+    }
+    let e = Engine::new(toml::from_str("").unwrap(), state);
+    assert_eq!(e.active_bans(NOW), vec![(net(BAD), 3600)]);
+}

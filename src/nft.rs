@@ -98,6 +98,25 @@ pub fn ban(net: Net, secs: u64) -> io::Result<()> {
     run_script(&(delete_elements(&inside) + &add))
 }
 
+/// Put many bans back in one step.
+pub fn restore(bans: &[(Net, u64)]) -> io::Result<()> {
+    if bans.is_empty() {
+        return Ok(());
+    }
+    run_script(&restore_script(bans))
+}
+
+fn restore_script(bans: &[(Net, u64)]) -> String {
+    bans.iter()
+        // nftables refuses an address inside a block that is also listed.
+        .filter(|(net, _)| net.is_ipv4() || !bans.iter().any(|(other, _)| other.covers(net)))
+        .map(|(net, left)| {
+            let set = set_name(net);
+            format!("add element {TABLE} {set} {{ {net} timeout {left}s }}\n")
+        })
+        .collect()
+}
+
 /// Replace what the shared blocklists block, and what they may never block.
 /// All in one step, so there is no moment without either.
 pub fn set_blocklists(blocked: &[Net], allowed: &[Net]) -> io::Result<()> {
@@ -391,6 +410,19 @@ mod tests {
         assert_eq!(
             parse_timed("table inet vortexwall {\n\tset x {\n\t}\n}"),
             vec![]
+        );
+    }
+
+    #[test]
+    fn restoring_leaves_out_addresses_inside_a_banned_block() {
+        let bans: Vec<(Net, u64)> = ["203.0.113.9", "2001:db8:1:2::5", "2001:db8:1:2::/64"]
+            .iter()
+            .map(|net| (net.parse().unwrap(), 60))
+            .collect();
+        assert_eq!(
+            restore_script(&bans),
+            "add element inet vortexwall blackhole { 203.0.113.9 timeout 60s }\n\
+             add element inet vortexwall blackhole6_blocks { 2001:db8:1:2::/64 timeout 60s }\n"
         );
     }
 

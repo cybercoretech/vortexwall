@@ -44,6 +44,7 @@ gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercor
 - **Self-repairing** — if a firewall reload wipes the table, it is rebuilt within a minute with the remaining bans
 - **Repeat offenders stay out longer** — 1 hour, then 4 hours, 1 day and 7 days, starting over after 30 quiet days
 - **Lockout guard** — an address that logged in successfully in the last 30 days is not banned automatically
+- **Bans survive a reboot** — with the time they had left, except any you lifted or have since allowlisted
 - **IPv6 attackers can't hop** — failures are counted and banned per /64 block, not per address
 - **Tells you why** — `--why <ip>` shows the log lines behind a ban
 - **Terminal interface** — see who is close to a ban and why others are banned, and try other settings on your past logs
@@ -71,7 +72,7 @@ Something wrong or out of date? [Open an issue](https://github.com/cybercoretech
 | **Longer bans for repeat offenders** | Yes | Setting | Yes | Setting | Yes |
 | **Shared blocklists** | Optional, download only | Can report bans to others | Planned | Yes, and shares the attacks you see unless you opt out | Not built in |
 | **Log formats included** | 5 | About 100 | 88 | Large online hub | SSH, mail, FTP, web and more |
-| **Active bans after a reboot** | Forgotten for now; the history is kept | Restored | Restored | Restored | Only permanent ones |
+| **Active bans after a reboot** | Restored (from 0.5) | Restored | Restored | Restored | Only permanent ones |
 | **Ban notifications** | No | Email and many more | Webhook | Slack, email and more | No |
 | **Runs on** | Linux with nftables and systemd | Linux, BSD, macOS | Linux with systemd | Linux, FreeBSD, Windows, Kubernetes | Linux, BSD, macOS |
 | **In distribution packages** | Not yet | Yes | Planned | Yes | Yes |
@@ -363,7 +364,8 @@ either way — it's all in the one table `--teardown` deletes.
 - [x] More services than `sshd`, your own filters, shared blocklists
 - [x] Terminal interface, replay, pause
 - [x] Persistent ban history across restarts (in-progress failure counts are still forgotten)
-- [ ] Restore active bans after a reboot
+- [x] Restore active bans after a reboot
+- [ ] Ban notifications
 
 ## 📄 License
 

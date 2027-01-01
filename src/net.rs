@@ -69,6 +69,16 @@ impl Net {
         self.contains(&other.addr) || other.contains(&self.addr)
     }
 
+    /// The first address in the range.
+    pub fn first(&self) -> IpAddr {
+        self.addr
+    }
+
+    /// Bigger than `other`, and all of `other` is in it.
+    pub fn covers(&self, other: &Net) -> bool {
+        self.len < other.len && self.contains(&other.addr)
+    }
+
     /// Bigger than anything one owner plausibly has: a mistake in a list.
     pub fn is_huge(&self) -> bool {
         self.len < if self.is_ipv4() { 8 } else { 16 }

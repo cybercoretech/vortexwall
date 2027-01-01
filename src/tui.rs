@@ -9,7 +9,7 @@ mod system;
 mod ui;
 
 use crate::config::WatchConfig;
-use crate::{follow, load_config, nft, unix_now, Args};
+use crate::{follow, lifts, load_config, nft, unix_now, Args};
 use app::{App, Effect, Past};
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::DefaultTerminal;
@@ -120,7 +120,10 @@ fn perform(effect: &Effect) -> Result<String, String> {
     let (done, text) = match effect {
         Effect::Pause(minutes) => (nft::pause(minutes * 60), "Paused".to_string()),
         Effect::Resume => (nft::resume(), "Blocking again".to_string()),
-        Effect::Unban(net) => (nft::lift(*net), format!("{net} unbanned")),
+        Effect::Unban(net) => (
+            nft::lift(*net).and_then(|()| lifts::note(Some(*net))),
+            format!("{net} unbanned"),
+        ),
         Effect::Quit => return Ok(String::new()),
     };
     done.map(|()| text).map_err(|e| {

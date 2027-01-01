@@ -1,10 +1,11 @@
-mod bans;
 mod blocklist;
 mod config;
 mod detector;
 mod engine;
 mod filter;
+mod firewall;
 mod history;
+mod lifts;
 mod net;
 mod nft;
 mod state;
@@ -13,6 +14,7 @@ mod tui;
 use clap::Parser;
 use engine::{Action, Engine, Seen};
 use filter::Filter;
+use firewall::Firewall;
 use net::Net;
 use state::State;
 use std::io;
@@ -312,89 +314,6 @@ async fn learn_past_logins(engine: &mut Engine, cfg: &config::AppConfig) {
 /// How often to drop stale tracking state and check the table is still there.
 const UPKEEP_INTERVAL: Duration = Duration::from_secs(60);
 
-/// The addresses blocklists block, and the ones they may not.
-#[derive(Default, PartialEq)]
-struct Lists {
-    blocked: Vec<Net>,
-    allowed: Vec<Net>,
-}
-
-/// What this daemon has put in the firewall.
-#[derive(Default)]
-struct Firewall {
-    bans: bans::ActiveBans,
-    lists: Lists,
-    /// When a pause ends, so a rebuilt table keeps it.
-    paused_until: u64,
-}
-
-/// Bring the blocklists in the firewall up to date: after a new download, a
-/// new login, or a rebuilt table.
-fn refresh_lists(
-    firewall: &mut Firewall,
-    cfg: &config::AppConfig,
-    engine: &Engine,
-) -> io::Result<()> {
-    if cfg.blocklists.is_empty() {
-        return Ok(());
-    }
-    let wanted = Lists {
-        blocked: blocklist::read(
-            &cfg.blocklists,
-            &blocklist::default_dir(),
-            SystemTime::now(),
-        ),
-        allowed: engine.never_blocked(unix_now()),
-    };
-    if wanted == firewall.lists {
-        return Ok(());
-    }
-    nft::set_blocklists(&wanted.blocked, &wanted.allowed)?;
-    if wanted.blocked != firewall.lists.blocked {
-        println!(
-            "[blocklists] blocking {} listed addresses and ranges",
-            wanted.blocked.len()
-        );
-    }
-    firewall.lists = wanted;
-    Ok(())
-}
-
-/// Rebuild the table, with every unexpired ban, if something removed it.
-fn check_table(firewall: &mut Firewall) -> io::Result<()> {
-    if nft::is_ready()? {
-        firewall.bans.keep_only(&nft::list_banned()?);
-        firewall.paused_until = nft::paused()?.map_or(0, |left| unix_now() + left);
-        return Ok(());
-    }
-    let restore = firewall.bans.remaining(unix_now());
-    eprintln!(
-        "[nftables] table was removed by something else — rebuilding it with {} ban(s)",
-        restore.len()
-    );
-    nft::setup()?;
-    if let Some(left @ 1..) = firewall.paused_until.checked_sub(unix_now()) {
-        nft::pause(left)?;
-    }
-    let lists = &firewall.lists;
-    nft::set_blocklists(&lists.blocked, &lists.allowed)?;
-    for (net, left) in restore {
-        nft::ban(net, left)?;
-    }
-    Ok(())
-}
-
-/// Ban a block and remember it. If nftables refuses, the table may just have
-/// been wiped, so check it and try once more before giving up.
-fn ban(net: Net, secs: u64, firewall: &mut Firewall) -> io::Result<()> {
-    if nft::ban(net, secs).is_err() {
-        check_table(firewall)?;
-        nft::ban(net, secs)?;
-    }
-    firewall.bans.add(net, unix_now() + secs);
-    Ok(())
-}
-
 /// Load the saved history. Losing it only makes bans shorter, so a problem
 /// is reported and worked around rather than leaving the box unprotected.
 fn load_state(path: &Path, dry_run: bool) -> State {
@@ -406,6 +325,12 @@ fn load_state(path: &Path, dry_run: bool) -> State {
         }
         State::default()
     })
+}
+
+fn note_lift(net: Option<Net>) {
+    if let Err(e) = lifts::note(net) {
+        eprintln!("[bans] {e}");
+    }
 }
 
 fn invalid(e: String) -> io::Error {
@@ -507,15 +432,18 @@ async fn run_daemon(args: Args) -> io::Result<()> {
         cfg.watch.iter().map(|w| w.source()).collect::<Vec<_>>()
     );
 
+    let mut table_survived = false;
     if args.dry_run {
         println!("[nftables] dry-run — skipping table setup, nothing will be touched");
     } else {
+        table_survived = nft::is_ready()?;
         nft::setup()?;
         println!("[nftables] table ready (inet vortexwall)");
     }
 
-    let state_path = state::default_path();
-    let mut engine = Engine::new(cfg.clone(), load_state(&state_path, args.dry_run));
+    let (state_dir, state_path) = (state::default_dir(), state::default_path());
+    let loaded = load_state(&state_path, args.dry_run);
+    let mut engine = Engine::new(cfg.clone(), loaded.clone());
 
     // Start tailing before reading the past, so no login falls in between.
     let (tx, mut rx) = mpsc::channel::<Line>(256);
@@ -526,11 +454,17 @@ async fn run_daemon(args: Args) -> io::Result<()> {
     learn_past_logins(&mut engine, &cfg).await;
 
     let mut firewall = Firewall::default();
+    if !args.dry_run {
+        engine.forgive(&lifts::take(&state_dir));
+        if let Err(e) = firewall::start(&mut engine, table_survived) {
+            eprintln!("[ERROR] couldn't put the earlier bans back: {e}");
+        }
+    }
     if args.dry_run && !cfg.blocklists.is_empty() {
         println!("[DRY-RUN] blocklists are chosen but not applied");
     }
     let mut upkeep = tokio::time::interval(UPKEEP_INTERVAL);
-    let mut saved = engine.state().clone();
+    let mut saved = loaded;
     let mut save = |state: &State| {
         if args.dry_run || *state == saved {
             return;
@@ -550,8 +484,9 @@ async fn run_daemon(args: Args) -> io::Result<()> {
             _ = upkeep.tick() => {
                 engine.prune(unix_now());
                 if !args.dry_run {
-                    let checked = check_table(&mut firewall)
-                        .and_then(|()| refresh_lists(&mut firewall, &cfg, &engine));
+                    engine.forgive(&lifts::take(&state_dir));
+                    let checked = firewall::check_table(&mut firewall, &mut engine)
+                        .and_then(|()| firewall::refresh_lists(&mut firewall, &cfg, &engine));
                     if let Err(e) = checked {
                         eprintln!("[ERROR] nftables check failed: {e}");
                     }
@@ -589,7 +524,7 @@ async fn run_daemon(args: Args) -> io::Result<()> {
                     engine.confirm(&decision, now);
                     continue;
                 }
-                match ban(decision.net, decision.secs, &mut firewall) {
+                match firewall::ban(decision.net, decision.secs, &mut firewall, &mut engine) {
                     Ok(()) => {
                         // Saved first, so --why already knows a ban you see here.
                         engine.confirm(&decision, now);
@@ -650,6 +585,7 @@ async fn main() -> ExitCode {
     if args.teardown {
         return match nft::teardown() {
             Ok(()) => {
+                note_lift(None);
                 println!("[teardown] inet vortexwall table removed — every rule and ban is gone");
                 if unit_is("is-active", "vortexwall-enforce") {
                     println!("[teardown] vortexwall-enforce is still running and will rebuild the table within a minute — stop that service first");
@@ -771,6 +707,7 @@ async fn main() -> ExitCode {
             }
             Ok(lifted) => {
                 for net in lifted {
+                    note_lift(Some(net));
                     println!("[unban] {net} removed");
                 }
                 ExitCode::SUCCESS

@@ -37,6 +37,11 @@ doesn't — read this before ever turning off `--dry-run`.
   switching to real bans is a deliberate `vortexwall-toggle on`.
 - **Locking yourself out.** Addresses with a recent login are spared,
   `vortexwall-toggle try` undoes itself, and `off` lifts every ban.
+- **Old bans coming back.** After a reboot the unexpired bans are put back,
+  but never one you lifted, nor an address that is private, on the allowlist,
+  or has logged in recently. Commands run as root leave their notes for the
+  service as new files only, so the service's own user can't trick them into
+  writing anywhere else.
 - **Floods.** The number of tracked addresses and of new bans per minute
   are both capped.
 - **The ban history is private.** `/var/lib/vortexwall/state.json` holds log
