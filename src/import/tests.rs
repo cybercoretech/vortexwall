@@ -101,7 +101,11 @@ fn addresses_to_ignore_become_the_allowlist() {
         allowed,
         vec!["198.51.100.0/24", "203.0.113.9", "2001:db8::/48"]
     );
-    assert!(import.check.iter().any(|c| c.contains("home.example.org")));
+    assert_eq!(cfg.allowlist_names, ["home.example.org"]);
+    assert!(import
+        .check
+        .iter()
+        .any(|c| c.contains("vortexwall-names.timer")));
 }
 
 #[test]

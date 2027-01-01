@@ -35,19 +35,26 @@ pub struct Firewall {
 pub fn start(engine: &mut Engine, table_survived: bool) -> io::Result<()> {
     let now = unix_now();
     if table_survived {
-        let listed = nft::list_banned()?;
-        for net in listed.iter().filter(|net| engine.is_allowlisted(net)) {
-            nft::lift(*net)?;
-            println!("[bans] lifted {net}: it is on the allowlist now");
-        }
-        engine.keep_only(&listed, now);
-        return Ok(());
+        return follow_bans(engine);
     }
     let bans = engine.active_bans(now);
     if !bans.is_empty() {
         nft::restore(&bans)?;
         println!("[bans] put back {} from before", bans.len());
     }
+    Ok(())
+}
+
+/// Take over what nftables says about bans, and lift the ones of addresses that
+/// are on the allowlist by now: a name can stand for a new one any time.
+fn follow_bans(engine: &mut Engine) -> io::Result<()> {
+    let mut listed = nft::list_banned()?;
+    for net in listed.iter().filter(|net| engine.is_allowlisted(net)) {
+        nft::lift(*net)?;
+        println!("[bans] lifted {net}: it is on the allowlist now");
+    }
+    listed.retain(|net| !engine.is_allowlisted(net));
+    engine.keep_only(&listed, unix_now());
     Ok(())
 }
 
@@ -107,7 +114,7 @@ pub fn refresh_lists(
 /// Rebuild the table, with every unexpired ban, if something removed it.
 pub fn check_table(firewall: &mut Firewall, engine: &mut Engine) -> io::Result<()> {
     if nft::is_ready()? {
-        engine.keep_only(&nft::list_banned()?, unix_now());
+        follow_bans(engine)?;
         firewall.paused_until = nft::paused()?.map_or(0, |left| unix_now() + left);
         return Ok(());
     }

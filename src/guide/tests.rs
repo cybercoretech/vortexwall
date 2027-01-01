@@ -99,6 +99,13 @@ fn a_typo_is_asked_again() {
 }
 
 #[test]
+fn names_are_taken_as_well() {
+    let (cfg, _) = answer(&machine(), "y\nn\n2\nhome.example.com, 203.0.113.5\nn\n");
+    assert_eq!(cfg.allowlist, ["203.0.113.5".parse::<Net>().unwrap()]);
+    assert_eq!(cfg.allowlist_names, ["home.example.com"]);
+}
+
+#[test]
 fn an_early_end_makes_no_config() {
     let err = questions(&machine(), &mut Cursor::new("y\n"), &mut Vec::new()).unwrap_err();
     assert!(err.to_string().contains("nothing was changed"), "{err}");

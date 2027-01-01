@@ -66,6 +66,7 @@ gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercor
 ## 🚀 What it does
 
 - Watches failed logins on `sshd` and more than 30 other programs, from web and mail servers to Nextcloud, Jellyfin and Home Assistant, in the systemd journal, a log file or a container
+- **Names on the allowlist** — follows your dynamic DNS name when your home address changes
 - **Guided setup** — finds your programs, asks a few questions, writes the config, and gives the service access to the logs it needs
 - **Your own filters** — plain text with placeholders, no regex. A filter that a made-up username could fool is refused
 - **Bots probing your website** (optional) — bans whoever keeps asking for `/.env`, `/wp-login.php` and other things you don't have
@@ -171,6 +172,7 @@ ban_secs = 3600                # first ban — nftables auto-expires it
 ban_growth = [1, 4, 24, 168]   # ban_secs times this for the 1st, 2nd, ... ban
 ban_reset_days = 30            # quiet days before an address starts over
 allowlist = []                 # IPs and ranges to never ban
+allowlist_names = []           # names to never ban, see "If your address changes"
 trust_login_days = 30          # lockout guard; 0 turns it off
 ipv6_prefix = 64               # IPv6 block size that counts as one attacker
 max_tracked = 10000            # most addresses remembered at once
@@ -191,6 +193,30 @@ bans the file must belong to root and be writable only by root.
 **About the lockout guard:** an attacker who shares an address with someone who
 logs in here (same office, same VPN) is spared too. Set `trust_login_days = 0`
 if that matters more to you than locking yourself out.
+
+### If your address changes
+
+Most home connections get a new address now and then. With a dynamic DNS name,
+such as one from DuckDNS or your router, VortexWall can follow it:
+
+```toml
+allowlist_names = ["home.example.com"]
+```
+```bash
+sudo systemctl enable --now vortexwall-names.timer   # looks it up every 5 minutes
+```
+
+Guided setup turns the timer on for you. A few minutes after the name points to
+a new address, that address is no longer banned, and a ban it already had is
+lifted. The old one loses its protection. `--check` shows what each name stands
+for now.
+
+- If a lookup fails, the last answer counts for 7 days.
+- For IPv6, the whole block of your home counts (`ipv6_prefix`).
+- Whoever controls the name decides who is never banned. Only use names of your
+  own, and protect that account well.
+- Your DNS provider sees the lookups. The part that bans still has no access to
+  the internet: a separate service does this.
 
 ## 🔎 Watching more than SSH
 
@@ -560,6 +586,7 @@ vortexwall                        # real enforcement — needs CAP_NET_ADMIN (or
 | `--check` | Check the config and every filter in it, and exit |
 | `--import-fail2ban [dir]` | Print a config made from fail2ban's settings, and say what couldn't be carried over |
 | `--update-blocklists` | Download the chosen blocklists and exit (the timer does this) |
+| `--update-names` | Look up the names in `allowlist_names` and exit (the timer does this) |
 | `--test-notify` | Send a test message to every place in `notify.toml` (needs root) |
 | `--teardown` | **Remove the entire table** — every rule, every ban, gone |
 | `--admin --start/--stop/--restart/--status` | Wraps `systemctl` for whichever mode is in use, dry-run or enforcing |
@@ -576,7 +603,7 @@ vortexwall --health --json | jq '.checks[] | select(.status == "problem")'
 | `--bans` | `bans`, each with `net`, `until`, `banned_at`, `times` and `source`; `blocked`, each with `net` and `note`; `paused_until` |
 | `--why <ip>` | `ban` with the log lines in `evidence`, and `active` if it still runs; `by_hand`; `lists`; `allowlisted` |
 | `--health` | `mode` (`enforcing`, `dry-run` or `stopped`), the number of `bans` and `blocked`, `paused_until`, and `checks` with a `status` of `ok`, `problem` or `unknown` |
-| `--check` | `watch` with the limits for each log and `alert_only`, `blocklists`, `blocked` |
+| `--check` | `watch` with the limits for each log and `alert_only`, `blocklists`, `allowlist_names` with their `addresses`, `blocked` |
 
 Every answer is one line with `version` and `ok`. If something went wrong, `ok`
 is `false`, the command fails, and `error` says why. Times are seconds since
@@ -662,9 +689,9 @@ Installed by hand, this removes the service and everything it put in the
 firewall:
 
 ```bash
-sudo systemctl disable --now vortexwall vortexwall-enforce vortexwall-notify vortexwall-blocklists.timer
+sudo systemctl disable --now vortexwall vortexwall-enforce vortexwall-notify vortexwall-blocklists.timer vortexwall-names.timer
 sudo vortexwall --teardown          # removes every rule + ban immediately
-sudo rm /etc/systemd/system/vortexwall.service /etc/systemd/system/vortexwall-enforce.service /etc/systemd/system/vortexwall-notify.service /etc/systemd/system/vortexwall-blocklists.service /etc/systemd/system/vortexwall-blocklists.timer /usr/local/sbin/vortexwall-toggle
+sudo rm /etc/systemd/system/vortexwall.service /etc/systemd/system/vortexwall-enforce.service /etc/systemd/system/vortexwall-notify.service /etc/systemd/system/vortexwall-blocklists.service /etc/systemd/system/vortexwall-blocklists.timer /etc/systemd/system/vortexwall-names.service /etc/systemd/system/vortexwall-names.timer /usr/local/sbin/vortexwall-toggle
 sudo systemctl daemon-reload
 ```
 
@@ -678,7 +705,7 @@ either way — it's all in the one table `--teardown` deletes.
 - [x] sshd log watching, sliding-window bans, nftables blackhole with auto-expiry
 - [x] Hardcoded loopback/private-range protection (not configurable, by design)
 - [x] `--dry-run` for zero-risk validation
-- [x] CIDR ranges in `allowlist`
+- [x] CIDR ranges in `allowlist`, and names for addresses that change
 - [x] Longer bans for repeat offenders, lockout guard, trial mode, signed releases
 - [x] More services than `sshd`, your own filters, blocklists
 - [x] Terminal interface, replay, pause

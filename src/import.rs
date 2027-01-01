@@ -6,6 +6,7 @@
 mod ini;
 
 use crate::config::{self, AppConfig};
+use crate::names;
 use crate::net::Net;
 use crate::state::{duration, printable};
 use ini::Ini;
@@ -127,10 +128,10 @@ pub fn import(dir: &Path, has_unit: &dyn Fn(&str) -> bool) -> Result<Import, Str
             }
         }
     }
-    let allowlist = from.allowlist(&carried, &main);
+    let (allowlist, names) = from.allowlist(&carried, &main);
     from.mail(&carried);
 
-    let config = write(&limits, ban_secs, &growth, &allowlist, &watches);
+    let config = write(&limits, ban_secs, &growth, &allowlist, &names, &watches);
     let cfg: AppConfig =
         toml::from_str(&config).map_err(|e| format!("the result isn't valid: {e}"))?;
     config::validate(&cfg).map_err(|e| format!("the result isn't valid: {e}"))?;
@@ -441,8 +442,8 @@ impl Importer<'_> {
         (secs, growth)
     }
 
-    fn allowlist(&mut self, jails: &[String], main: &str) -> BTreeSet<Net> {
-        let mut allowed = BTreeSet::new();
+    fn allowlist(&mut self, jails: &[String], main: &str) -> (BTreeSet<Net>, BTreeSet<String>) {
+        let (mut allowed, mut names) = (BTreeSet::new(), BTreeSet::new());
         for jail in jails.iter().map(String::as_str).chain([main]) {
             let listed = self.get(jail, "ignoreip").unwrap_or_default();
             for entry in listed.split(|c: char| c.is_whitespace() || c == ',') {
@@ -453,9 +454,10 @@ impl Importer<'_> {
                     Ok(net) => {
                         allowed.insert(net);
                     }
-                    Err(_) => self.note(format!(
-                        "allowlist: takes addresses only, so add the address of {entry} yourself"
-                    )),
+                    Err(_) if names::check(entry).is_ok() => {
+                        names.insert(entry.to_string());
+                    }
+                    Err(why) => self.note(format!("allowlist: {why}")),
                 }
             }
             if self
@@ -465,7 +467,13 @@ impl Importer<'_> {
                 self.note(format!("{jail}: ignorecommand isn't carried over"));
             }
         }
-        allowed
+        if !names.is_empty() {
+            self.note(
+                "allowlist_names: needs its timer, systemctl enable --now vortexwall-names.timer"
+                    .to_string(),
+            );
+        }
+        (allowed, names)
     }
 
     fn mail(&mut self, jails: &[String]) {
@@ -544,6 +552,7 @@ fn write(
     ban_secs: u64,
     growth: &[u32],
     allowlist: &BTreeSet<Net>,
+    names: &BTreeSet<String>,
     watches: &[Watch],
 ) -> String {
     let allowed: Vec<String> = allowlist.iter().map(|net| format!("\"{net}\"")).collect();
@@ -555,6 +564,10 @@ fn write(
         limits.findtime,
         allowed.join(", ")
     );
+    if !names.is_empty() {
+        let names: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+        text.push_str(&format!("allowlist_names = [{}]\n", names.join(", ")));
+    }
     for watch in watches {
         let source = toml::Value::String(watch.source.clone());
         text.push_str(&format!("\n[[watch]]\n{} = {source}\n", watch.kind));

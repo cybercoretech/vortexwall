@@ -10,7 +10,7 @@ mod ui;
 
 use crate::config::{AppConfig, WatchConfig};
 use crate::reader::{follow, Line};
-use crate::{blocked, lifts, load_config, nft, unix_now, Args};
+use crate::{blocked, lifts, load_with_names, nft, unix_now, Args};
 use app::{App, Effect, Past};
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::DefaultTerminal;
@@ -28,7 +28,7 @@ pub fn run(args: &Args) -> io::Result<()> {
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
         return Err(io::Error::other("needs a terminal"));
     }
-    let (cfg, readers) = load_config(args, false)?;
+    let (cfg, readers) = load_with_names(args)?;
     let config_path = args
         .config
         .clone()

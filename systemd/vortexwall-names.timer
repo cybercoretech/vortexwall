@@ -1,0 +1,11 @@
+[Unit]
+Description=VortexWall — look up the names on the allowlist every five minutes
+Documentation=https://github.com/cybercoretech/vortexwall
+
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

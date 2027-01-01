@@ -452,3 +452,19 @@ fn an_address_that_can_not_be_banned_is_not_close_to_a_ban() {
     let near: Vec<String> = e.standing().map(|s| s.net.to_string()).collect();
     assert_eq!(near, [BAD]);
 }
+
+#[test]
+fn addresses_of_names_are_allowlisted_until_they_change() {
+    let mut e = engine("threshold = 1\nallowlist = [\"198.51.100.0/24\"]");
+    let net = |text: &str| text.parse::<Net>().unwrap();
+    e.allow_names(vec![net("203.0.113.5")]);
+    assert!(e.handle(&failed("203.0.113.5", 1), NOW).is_none());
+    assert!(e.is_allowlisted(&net("203.0.113.5")) && e.is_allowlisted(&net("198.51.100.7")));
+    assert!(e.never_blocked(&[], NOW).contains(&net("203.0.113.5")));
+    e.allow_names(vec![net("203.0.113.6")]);
+    assert!(matches!(
+        e.handle(&failed("203.0.113.5", 2), NOW),
+        Some(Action::Ban(_))
+    ));
+    assert!(e.is_allowlisted(&net("198.51.100.7")));
+}
