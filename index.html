@@ -127,19 +127,31 @@
       <div class="head">
         <p class="kicker">// 03 · services</p>
         <h2 id="services-h">More doors than SSH</h2>
-        <p>Failures on every log you watch add up per address. Services other than SSH, your own filters and shared blocklists need version 0.3.0 or later.</p>
+        <p>VortexWall reads the logs of 32 programs, including JSON logs and logs from containers. An address that fails on several of them adds up, or you give a log limits of its own.</p>
       </div>
       <table class="stackable">
-        <thead><tr><th scope="col">Service</th><th scope="col">Catches</th><th scope="col">Reads</th></tr></thead>
+        <thead><tr><th scope="col">Kind</th><th scope="col">Programs</th></tr></thead>
         <tbody>
-          <tr><td>OpenSSH</td><td>Failed logins</td><td>systemd journal</td></tr>
-          <tr><td>nginx</td><td>Failed HTTP basic auth</td><td>access log</td></tr>
-          <tr><td>Postfix</td><td>Failed SMTP logins</td><td>systemd journal</td></tr>
-          <tr><td>Dovecot</td><td>Failed IMAP, POP3 and ManageSieve logins</td><td>systemd journal</td></tr>
-          <tr><td>Vaultwarden</td><td>Failed logins, admin tokens and 2FA codes</td><td>its log file</td></tr>
+          <tr><td>SSH</td><td>OpenSSH, Dropbear</td></tr>
+          <tr><td>Web servers and proxies</td><td>nginx, Apache, Caddy, Traefik, HAProxy, Nginx Proxy Manager, Squid</td></tr>
+          <tr><td>Mail</td><td>Postfix, Dovecot, Exim, Roundcube</td></tr>
+          <tr><td>Single sign-on and passwords</td><td>Authelia, Authentik, Keycloak, Vaultwarden</td></tr>
+          <tr><td>Apps you host yourself</td><td>Nextcloud, Jellyfin, Immich, Home Assistant, WordPress, Grafana, Gitea, Forgejo, GitLab</td></tr>
+          <tr><td>Databases, files and more</td><td>PostgreSQL, MariaDB, vsftpd, ProFTPD, Proxmox VE, Asterisk</td></tr>
         </tbody>
       </table>
-      <p class="note">Behind a proxy or CDN? <a href="https://github.com/cybercoretech/vortexwall#-watching-more-than-ssh" target="_blank" rel="noopener">Read the setup notes first<span class="sr"> (opens in a new tab)</span></a>, or VortexWall may ban the proxy.</p>
+      <p class="note">Some apps need a setting changed first. <a href="https://github.com/cybercoretech/vortexwall/blob/main/docs/apps.md" target="_blank" rel="noopener">How to set up each one<span class="sr"> (opens in a new tab)</span></a>. Behind a proxy or CDN? <a href="https://github.com/cybercoretech/vortexwall#-watching-more-than-ssh" target="_blank" rel="noopener">Read the notes<span class="sr"> (opens in a new tab)</span></a>, or VortexWall may ban the proxy.</p>
+
+      <div class="cols next">
+        <div class="stack">
+          <h3>Bots that try every door</h3>
+          <p>Bots ask every website for files like <code>/.env</code>, hoping to find a password. The <code>web-scanner</code> filter bans them for it. Another website could send your visitors there without them knowing, so <a href="https://github.com/cybercoretech/vortexwall#bots-probing-your-website" target="_blank" rel="noopener">set up your log to show that<span class="sr"> (opens in a new tab)</span></a>, and they aren't counted.</p>
+        </div>
+        <div class="stack">
+          <h3>Port scans</h3>
+          <p>If you use <code>ufw</code>, VortexWall sees who it turned away. Five different ports within a minute is a ban. A device in your own network that does this is only reported, never banned.</p>
+        </div>
+      </div>
 
       <div class="cols next">
         <div class="stack">
@@ -161,18 +173,22 @@
 
       <div class="cols next">
         <div class="stack">
-          <h3>Block known attackers early</h3>
-          <p>Two optional lists, refreshed once a day: addresses reported for SSH attacks to <a href="https://www.blocklist.de" target="_blank" rel="noopener">blocklist.de<span class="sr"> (opens in a new tab)</span></a>, and hijacked networks from the <a href="https://www.spamhaus.org/blocklists/do-not-route-or-peer/" target="_blank" rel="noopener">DROP list<span class="sr"> (opens in a new tab)</span></a>.</p>
-          <p>They are off until you choose them, and nothing is ever uploaded.</p>
+          <h3>Ban lists, shared or your own</h3>
+          <p>Use a list from a file or a web address, or block someone for good with <code>vortexwall --block 203.0.113.9</code>.</p>
+          <p>Two shared lists are built in: addresses reported to <a href="https://www.blocklist.de" target="_blank" rel="noopener">blocklist.de<span class="sr"> (opens in a new tab)</span></a> for SSH attacks, and hijacked networks from the <a href="https://www.spamhaus.org/blocklists/do-not-route-or-peer/" target="_blank" rel="noopener">DROP list<span class="sr"> (opens in a new tab)</span></a>. They are off until you choose them, and nothing is ever uploaded.</p>
         </div>
-        <div class="log"><span class="log-name">/etc/vortexwall/config.toml</span><pre tabindex="0"><span class="c">blocklists</span> = ["blocklist-de-ssh", "spamhaus-drop"]
+        <div class="log"><span class="log-name">/etc/vortexwall/config.toml</span><pre tabindex="0"><span class="c">blocklists</span> = [
+  "spamhaus-drop",
+  "/etc/vortexwall/mine.txt",
+]
 
 <span class="c">[[watch]]</span>
 <span class="c">service</span> = "sshd"
 
 <span class="c">[[watch]]</span>
 <span class="c">file</span> = "/var/log/nginx/access.log"
-<span class="c">filter</span> = "nginx"</pre></div>
+<span class="c">filter</span> = "nginx"
+<span class="c">threshold</span> = 20  <span class="c"># this log only</span></pre></div>
       </div>
     </section>
 
@@ -187,6 +203,7 @@
         <button class="btn" type="button" role="tab" id="tab-bans" aria-controls="tui" aria-selected="false" tabindex="-1">Bans</button>
         <button class="btn" type="button" role="tab" id="tab-replay" aria-controls="tui" aria-selected="false" tabindex="-1">Replay</button>
         <button class="btn" type="button" role="tab" id="tab-health" aria-controls="tui" aria-selected="false" tabindex="-1">Health</button>
+        <button class="btn" type="button" role="tab" id="tab-filters" aria-controls="tui" aria-selected="false" tabindex="-1">Filters</button>
         <button class="btn" type="button" role="tab" id="tab-pause" aria-controls="tui" aria-selected="false" tabindex="-1">Pause</button>
       </div>
       <div class="says" id="tui-says">
@@ -194,13 +211,14 @@
         <p id="says-bans">Every ban, the time it has left and the log lines behind it. Press <kbd>u</kbd> to lift one.</p>
         <p id="says-replay">Try other settings on your own past logs. It estimates who they would ban, and warns if one is an address you log in from. Nothing changes.</p>
         <p id="says-health">Whether the service, settings, firewall table and blocklists are in order.</p>
+        <p id="says-filters">Every filter, what it catches, and which ones are on.</p>
         <p id="says-pause">Locked someone out? Let everyone past VortexWall for a while. It ends by itself, and bans with time left apply again.</p>
       </div>
       <div class="tui" id="tui" role="tabpanel" tabindex="0" aria-labelledby="tab-live" aria-describedby="says-live"><pre id="tui-screen" aria-hidden="true"></pre></div>
       <div class="cols next">
         <div class="stack">
           <h3>Open it</h3>
-          <p>Without <code>sudo</code> you still get Live, Replay and part of Health, if your user may read the logs.</p>
+          <p>Without <code>sudo</code> you still get Live, Replay, Filters and part of Health, if your user may read the logs.</p>
           <div class="cmd"><pre class="one">sudo vortexwall --tui</pre></div>
         </div>
         <div class="stack">
@@ -221,12 +239,14 @@
       <div class="rules">
         <div><h3>Your local network can't be banned</h3><p>Loopback, private home and office ranges, and the range Tailscale uses are protected in the code. No setting changes that.</p></div>
         <div><h3>A recent login protects you</h3><p>An address that logged in over SSH in the last 30 days isn't banned automatically. You can turn this off.</p></div>
+        <div><h3>It follows your home address</h3><p>Does your address change? Put a name such as <code>home.example.com</code> on the allowlist, and VortexWall looks it up every five minutes.</p></div>
         <div><h3>It starts by only watching</h3><p>The service logs who it would ban and changes nothing until you switch it on.</p></div>
         <div><h3>A trial undoes itself</h3><p>Turn on real bans for 10 minutes. Unless you confirm you can still get in, it goes back to watching and lifts every ban.</p></div>
         <div><h3>Bans survive a reboot</h3><p>They come back with the time they had left, unless you lifted them or the address is now allowed.</p></div>
         <div><h3>It can tell you about bans</h3><p>By email, ntfy, Discord, Slack, Telegram, Gotify or webhook. Off until you set it up, and never with log text. <a href="https://github.com/cybercoretech/vortexwall#-ban-notifications" target="_blank" rel="noopener">How to set it up<span class="sr"> (opens in a new tab)</span></a></p></div>
         <div><h3>It tells you why</h3><p><code>vortexwall --why 203.0.113.9</code> shows the log lines behind a ban.</p></div>
-        <div><h3>There is little to attack</h3><p>The service runs as a throwaway user. It can't open internet connections or read home folders. Notifications and blocklist downloads run separately, without power over the firewall.</p></div>
+        <div><h3>It works with your scripts</h3><p>Add <code>--json</code> to get answers a script can read. <code>vortexwall --health</code> fails when something is wrong, for your monitoring.</p></div>
+        <div><h3>There is little to attack</h3><p>The service runs as a throwaway user. It can't open internet connections or read home folders. Logs are read in a sandbox, and everything that needs the internet runs separately, without power over the firewall.</p></div>
       </div>
       <div class="stack next">
         <h3>What it can't do</h3>
@@ -250,7 +270,7 @@
             <tr><th scope="row">Hopping within an IPv6 block</th><td>Banned as one</td><td>Each address separately</td><td>Each address separately</td><td>Add-on</td><td>Setting</td></tr>
             <tr><th scope="row">Trying it without banning</th><td>Watch-only, self-undoing trial, replay</td><td>Test a filter on a log</td><td>Analyze a log</td><td>Simulation, replay</td><td>Backend that blocks nothing</td></tr>
             <tr><th scope="row">Your own rules</th><td>Plain text, tested against forged lines</td><td>Regular expressions</td><td>Regular expressions</td><td>YAML and patterns</td><td>Your own parser</td></tr>
-            <tr><th scope="row">Log formats included</th><td>5</td><td>About 100</td><td>88</td><td>Large online hub</td><td>SSH, mail, FTP, web and more</td></tr>
+            <tr><th scope="row">Programs it can watch</th><td>32</td><td>About 100</td><td>88</td><td>Large online hub</td><td>SSH, mail, FTP, web and more</td></tr>
             <tr><th scope="row">Active bans after a reboot</th><td>Restored</td><td>Restored</td><td>Restored</td><td>Restored</td><td>Only permanent ones</td></tr>
             <tr><th scope="row">Ban notifications</th><td>Email, ntfy, chat apps, webhook</td><td>Email and many more</td><td>Webhook</td><td>Slack, email and more</td><td>No</td></tr>
             <tr><th scope="row">In distribution packages</th><td>Not yet</td><td>Yes</td><td>Planned</td><td>Yes</td><td>Yes</td></tr>
@@ -260,14 +280,14 @@
       <p class="note">Checked on 31 December 2026 against each project's own documentation and source. "Not built in" means we found no such setting. The <a href="https://github.com/cybercoretech/vortexwall#%EF%B8%8F-how-it-compares" target="_blank" rel="noopener">README has the full table<span class="sr"> (opens in a new tab)</span></a>.</p>
       <div class="rules next">
         <div><h3>Choose VortexWall</h3><p>You run a Linux server or two, and your main worry is locking yourself out.</p></div>
-        <div><h3>Choose fail2ban</h3><p>You need many kinds of logs, or something proven over many years.</p></div>
+        <div><h3>Choose fail2ban</h3><p>You need a program VortexWall can't watch yet, or something proven over many years.</p></div>
         <div><h3>Choose fail2ban-rs</h3><p>You want fail2ban's way of working without Python.</p></div>
         <div><h3>Choose CrowdSec</h3><p>You run many servers, want a web firewall, or want to act on attacks others have seen.</p></div>
         <div><h3>Choose SSHGuard</h3><p>You run BSD or macOS and want something small.</p></div>
       </div>
       <div class="stack next">
         <h3>Coming from fail2ban?</h3>
-        <p>This turns your fail2ban settings into a VortexWall config and lists everything it couldn't carry over. It changes nothing, and fail2ban keeps running. <a href="https://github.com/cybercoretech/vortexwall#-switching-from-fail2ban" target="_blank" rel="noopener">All the steps are in the README<span class="sr"> (opens in a new tab)</span></a>.</p>
+        <p>This turns your fail2ban settings into a VortexWall config and lists everything it couldn't carry over. It changes nothing, and fail2ban keeps running. Guided setup offers the same. <a href="https://github.com/cybercoretech/vortexwall#-switching-from-fail2ban" target="_blank" rel="noopener">All the steps are in the README<span class="sr"> (opens in a new tab)</span></a>.</p>
         <div class="cmd"><pre class="one">sudo vortexwall --import-fail2ban &gt; config.toml</pre></div>
       </div>
     </section>
@@ -276,26 +296,28 @@
       <div class="head">
         <p class="kicker">// 07 · install</p>
         <h2 id="install-h">Put up the wall</h2>
-        <p>For Linux with nftables and systemd, on x86_64 or aarch64.</p>
+        <p>For Linux with nftables and systemd, on x86_64 or ARM (<code>aarch64</code>).</p>
       </div>
       <ol class="steps">
         <li>
-          <div><h3>Look before you ban</h3><p>Checks the download and installs to <code>~/.local/bin</code>. The second command watches your logs without touching the firewall. Your user must be able to read the system journal.</p></div>
+          <div><h3>Install the package</h3><p>The first two lines are for Debian 12, Ubuntu 22.04 and newer. The last one is for Fedora, RHEL 9, Rocky and AlmaLinux. On ARM, write <code>aarch64</code> instead of <code>x86_64</code>.</p></div>
           <div class="stack">
-            <div class="cmd"><pre class="one">curl -fsSL https://raw.githubusercontent.com/cybercoretech/vortexwall/main/install.sh | sh</pre></div>
-            <div class="cmd"><pre class="one">~/.local/bin/vortexwall --dry-run</pre></div>
+            <div class="cmd"><pre class="one">curl -fsSLO https://github.com/cybercoretech/vortexwall/releases/latest/download/vortexwall-x86_64.deb
+sudo apt install ./vortexwall-x86_64.deb</pre></div>
+            <div class="cmd"><pre class="one">sudo dnf install https://github.com/cybercoretech/vortexwall/releases/latest/download/vortexwall-x86_64.rpm</pre></div>
           </div>
         </li>
         <li>
-          <div><h3>Install the service</h3><p>It starts in watch-only mode, and again at every boot. On Debian and Ubuntu, set <code>service = "ssh"</code> in <code>/etc/vortexwall/config.toml</code> before the last command.</p></div>
-          <div class="cmd"><pre tabindex="0">git clone https://github.com/cybercoretech/vortexwall
-cd vortexwall
-sudo install -m 755 ~/.local/bin/vortexwall /usr/local/bin/vortexwall
-sudo install -m 755 scripts/vortexwall-toggle /usr/local/sbin/vortexwall-toggle
-sudo install -m 644 systemd/*.service systemd/*.timer /etc/systemd/system/
-sudo install -D -m 644 config.example.toml /etc/vortexwall/config.toml
-sudo systemctl daemon-reload
-sudo systemctl enable --now vortexwall.service</pre></div>
+          <div><h3>Answer a few questions</h3><p>Guided setup finds your programs, shows how many logins failed this week, and writes the settings. Nothing changes until the end, and then it only watches.</p></div>
+          <div class="stack">
+            <div class="cmd"><pre class="one">sudo vortexwall --guided-setup</pre></div>
+            <div class="log"><span class="log-name">an example</span><pre tabindex="0">Found here, with the failed logins of the last 7 days:
+
+  sshd                 sshd: 214, from 37 address(es)
+  dovecot              dovecot: 12, from 3 address(es)
+
+Watch all of these? [Y/n]</pre></div>
+          </div>
         </li>
         <li>
           <div><h3>Try real bans</h3><p>On for 10 minutes. Open a new SSH session, and if you get in, keep it.</p></div>
@@ -310,10 +332,18 @@ sudo systemctl enable --now vortexwall.service</pre></div>
         </li>
       </ol>
       <p class="warn"><strong>Still on 0.1.0?</strong> Upgrade now: made-up usernames could get innocent addresses banned. Move your settings to <code>/etc/vortexwall/config.toml</code>, or your allowlist won't be used.</p>
-      <div class="stack next">
-        <h3>Check a download yourself</h3>
-        <p>Downloads from the <a href="https://github.com/cybercoretech/vortexwall/releases" target="_blank" rel="noopener">releases page<span class="sr"> (opens in a new tab)</span></a> are signed from 0.2.0 on. Verify one with the <a href="https://cli.github.com" target="_blank" rel="noopener">GitHub CLI<span class="sr"> (opens in a new tab)</span></a>:</p>
-        <div class="cmd"><pre class="one">gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercoretech/vortexwall</pre></div>
+      <div class="cols next">
+        <div class="stack">
+          <h3>Another Linux, or only a look</h3>
+          <p>This checks the download and installs the program to <code>~/.local/bin</code>. The second command watches your logs without touching the firewall. To run it as a service, <a href="https://github.com/cybercoretech/vortexwall#as-a-service" target="_blank" rel="noopener">follow the README<span class="sr"> (opens in a new tab)</span></a>.</p>
+          <div class="cmd"><pre class="one">curl -fsSL https://raw.githubusercontent.com/cybercoretech/vortexwall/main/install.sh | sh</pre></div>
+          <div class="cmd"><pre class="one">~/.local/bin/vortexwall --dry-run</pre></div>
+        </div>
+        <div class="stack">
+          <h3>Check a download yourself</h3>
+          <p>Downloads from the <a href="https://github.com/cybercoretech/vortexwall/releases" target="_blank" rel="noopener">releases page<span class="sr"> (opens in a new tab)</span></a> are signed. Verify one with the <a href="https://cli.github.com" target="_blank" rel="noopener">GitHub CLI<span class="sr"> (opens in a new tab)</span></a>:</p>
+          <div class="cmd"><pre class="one">gh attestation verify vortexwall-x86_64.deb --repo cybercoretech/vortexwall</pre></div>
+        </div>
       </div>
     </section>
   </main>
