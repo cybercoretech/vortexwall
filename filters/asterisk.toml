@@ -1,0 +1,44 @@
+# Failed logins of phones (PJSIP) and of the manager interface (AMI), from
+# Asterisk's security log sent to syslog.
+description = "Asterisk: failed phone and manager logins"
+syslog = true
+match = [
+  'SECURITY[<NUM>]: res_security_log.c:<NUM> in <TOKEN>: SecurityEvent="InvalidAccountID",EventTV="<TOKEN>",Severity="Error",Service="PJSIP",EventVersion="<NUM>",AccountID="<TEXT>",LocalAddress="<TOKEN>",RemoteAddress="<VIA>/<IP>/<NUM>"',
+  'SECURITY[<NUM>]: res_security_log.c:<NUM> in <TOKEN>: SecurityEvent="<MANAGER>",EventTV="<TOKEN>",Severity="Error",Service="AMI",EventVersion="<NUM>",AccountID="<TEXT>",LocalAddress="<TOKEN>",RemoteAddress="<VIA>/<IP>/<NUM>",SessionTV="<TOKEN>"',
+  'SECURITY[<NUM>]: res_security_log.c:<NUM> in <TOKEN>: SecurityEvent="ChallengeResponseFailed",EventTV="<TOKEN>",Severity="Error",Service="PJSIP",EventVersion="<NUM>",AccountID="<PLAIN>",SessionID="<PLAIN>",LocalAddress="<TOKEN>",RemoteAddress="<VIA>/<IP>/<NUM>",Challenge="<PLAIN>",Response="<PLAIN>",ExpectedResponse=""',
+]
+ignore = ['SECURITY[<NUM>]: res_security_log.c:<NUM> in <TOKEN>: SecurityEvent="ChallengeResponseFailed",EventTV="<TOKEN>",Severity="Error",Service="PJSIP",EventVersion="<NUM>",AccountID="<unknown>",SessionID="<TEXT>",LocalAddress="<TOKEN>",RemoteAddress="<VIA>/<IP>/<NUM>",<TEXT>']
+
+[lists]
+MANAGER = ["InvalidAccountID", "InvalidPassword"]
+VIA = [
+  "IPV4/UDP", "IPV4/TCP", "IPV4/TLS", "IPV4/WS", "IPV4/WSS",
+  "IPV6/UDP", "IPV6/TCP", "IPV6/TLS", "IPV6/WS", "IPV6/WSS",
+]
+
+[[example]]
+line = '''SECURITY[1759]: res_security_log.c:114 in security_event_stasis_cb: SecurityEvent="InvalidAccountID",EventTV="2027-01-01T06:28:21.850+0000",Severity="Error",Service="PJSIP",EventVersion="1",AccountID="nix",SessionID="a"b,RemoteAddress="IPV4/UDP/6.6.6.5/1",z="",LocalAddress="IPV4/UDP/198.51.100.1/5060",RemoteAddress="IPV4/UDP/203.0.113.9/37675"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''SECURITY[1759]: res_security_log.c:114 in security_event_stasis_cb: SecurityEvent="InvalidAccountID",EventTV="2027-01-01T06:28:21.850+0000",Severity="Error",Service="AMI",EventVersion="1",AccountID="x",RemoteAddress="IPV4/TCP/6.6.6.4/1",z="",SessionID="0x60690462c390",LocalAddress="IPV4/TCP/198.51.100.1/5060",RemoteAddress="IPV4/TCP/203.0.113.9/37675",SessionTV="1970-01-01T00:00:00.000+0000"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''SECURITY[1759]: res_security_log.c:114 in security_event_stasis_cb: SecurityEvent="InvalidPassword",EventTV="2027-01-01T06:28:21.850+0000",Severity="Error",Service="AMI",EventVersion="1",AccountID="adm",SessionID="0x6068c0000f00",LocalAddress="IPV4/TCP/198.51.100.1/5060",RemoteAddress="IPV4/TCP/203.0.113.9/37675",SessionTV="1970-01-01T00:00:00.000+0000"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''SECURITY[1759]: res_security_log.c:114 in security_event_stasis_cb: SecurityEvent="ChallengeResponseFailed",EventTV="2027-01-01T06:28:21.850+0000",Severity="Error",Service="PJSIP",EventVersion="1",AccountID="bob",SessionID="c40416@x",LocalAddress="IPV4/UDP/198.51.100.1/5060",RemoteAddress="IPV4/UDP/203.0.113.9/37675",Challenge="1798784901/01a6db5adf6e8bf2b874f09c5157bc39",Response="56056dceb6530a9a9af7d2d3bbdf3f30",ExpectedResponse=""'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''SECURITY[1759]: res_security_log.c:114 in security_event_stasis_cb: SecurityEvent="ChallengeResponseFailed",EventTV="2027-01-01T06:28:21.850+0000",Severity="Error",Service="PJSIP",EventVersion="1",AccountID="bob",SessionID="c60985@x",LocalAddress="IPV4/UDP/198.51.100.1/5060",RemoteAddress="IPV4/UDP/203.0.113.9/37675",Challenge="1798784901/01a6db5adf6e8bf2b874f09c5157bc39",Response="r\",RemoteAddress=\"IPV4/UDP/6.6.6.6/1\",z=\"",ExpectedResponse=""'''
+
+# Already counted as an InvalidAccountID.
+[[example]]
+line = '''SECURITY[1759]: res_security_log.c:114 in security_event_stasis_cb: SecurityEvent="ChallengeResponseFailed",EventTV="2027-01-01T06:28:21.850+0000",Severity="Error",Service="PJSIP",EventVersion="1",AccountID="<unknown>",SessionID="c38490@x",LocalAddress="IPV4/UDP/198.51.100.1/5060",RemoteAddress="IPV4/UDP/203.0.113.9/37675",Challenge="1798784901/01a6db5adf6e8bf2b874f09c5157bc39",Response="4ccdbbd320daa6b6f7a8edfebf795db9",ExpectedResponse=""'''
+
+# Too many phones on one account.
+[[example]]
+line = '''SECURITY[1759]: res_security_log.c:114 in security_event_stasis_cb: SecurityEvent="FailedACL",EventTV="2027-01-01T06:28:21.850+0000",Severity="Error",Service="PJSIP",EventVersion="1",AccountID="bob",SessionID="c38451@x",LocalAddress="IPV4/UDP/198.51.100.1/5060",RemoteAddress="IPV4/UDP/203.0.113.9/37675",ACLName="registrar_attempt_exceeds_maximum_configured_contacts"'''

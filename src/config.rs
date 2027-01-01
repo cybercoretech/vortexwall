@@ -48,6 +48,9 @@ pub struct WatchConfig {
     pub threshold: Option<usize>,
     pub window_secs: Option<u64>,
     pub ban_secs: Option<u64>,
+    /// Set by a filter that may only read syslog entries.
+    #[serde(skip)]
+    pub syslog_only: bool,
 }
 
 /// What it takes to be banned, and for how long the first time.
@@ -78,7 +81,14 @@ impl WatchConfig {
             // Any user can write a CONTAINER_NAME to the journal. Docker and
             // Podman do it as root, and nobody can fake the _UID.
             Some(name) => vec!["_UID=0".to_string(), format!("CONTAINER_NAME={name}")],
-            None => vec!["-u".to_string(), self.source()],
+            None => {
+                let mut entries = vec!["-u".to_string(), self.source()];
+                if self.syslog_only {
+                    // journald sets this itself, so nobody can fake it.
+                    entries.push("_TRANSPORT=syslog".to_string());
+                }
+                entries
+            }
         }
     }
 }

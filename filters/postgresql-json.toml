@@ -1,0 +1,17 @@
+# The same from log_destination = 'jsonlog', in any language. 28P01 is a wrong
+# password, 28000 an address or user that isn't allowed.
+description = "PostgreSQL: failed logins"
+format = "json"
+ip = "remote_host"
+match = [{ state_code = ["28P01", "28000"] }]
+
+[[example]]
+line = '''{"timestamp":"2027-01-01 06:24:35.960 UTC","user":"x\n2027-01-01 06:00:00.000 UTC [9] 6.6.6.2 FATAL:  password auth","dbname":"postgres","pid":3232,"remote_host":"203.0.113.9","remote_port":58526,"session_id":"6b3746a3.ca0","line_num":1,"ps":"authentication","session_start":"2027-01-01 06:24:35 UTC","vxid":"3/9","txid":0,"error_severity":"FATAL","state_code":"28P01","message":"password authentication failed for user \"x\n2027-01-01 06:00:00.000 UTC [9] 6.6.6.2 FATAL:  password auth\"","backend_type":"client backend","query_id":0}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"timestamp":"2027-01-01 06:24:35.960 UTC","user":"bob","dbname":"nodb","pid":3232,"remote_host":"203.0.113.9","remote_port":58526,"session_id":"6b3746a3.ca0","line_num":1,"ps":"authentication","session_start":"2027-01-01 06:24:35 UTC","vxid":"3/9","txid":0,"error_severity":"FATAL","state_code":"28000","message":"no pg_hba.conf entry for host \"203.0.113.9\", user \"bob\", database \"nodb\", no encryption","backend_type":"client backend","query_id":0}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"timestamp":"2027-01-01 06:24:35.960 UTC","user":"bob","dbname":"nodb","pid":3232,"remote_host":"203.0.113.9","remote_port":58526,"session_id":"6b3746a3.ca0","line_num":1,"ps":"startup","session_start":"2027-01-01 06:24:35 UTC","vxid":"3/9","txid":0,"error_severity":"FATAL","state_code":"3D000","message":"database \"nodb\" does not exist","backend_type":"client backend","query_id":0}'''

@@ -1,0 +1,33 @@
+# Failed logins. Dropbear only names users that exist, so nobody can put text of
+# their own in these lines. Older versions give no address for an unknown user,
+# only for the end of the connection, so that counts as well.
+description = "Dropbear: failed SSH logins"
+match = [
+  '''Bad password attempt for '<TEXT>' from <IP>:<NUM>''',
+  '''Login attempt for nonexistent user from <IP>:<NUM>''',
+  '''Exit before auth from <<IP>:<NUM>>: Exited normally''',
+  '''Exit before auth from <<IP>:<NUM>>: Max auth tries reached - user 'is invalid'''',
+]
+
+[[example]]
+line = '''Bad password attempt for 'bob' from 203.0.113.9:41170'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''Login attempt for nonexistent user from 203.0.113.9:41168'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''Exit before auth from <203.0.113.9:41194>: Exited normally'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''Exit before auth from <203.0.113.9:41164>: Max auth tries reached - user 'is invalid''''
+ip = "203.0.113.9"
+
+# Somebody with a key, who then did something else.
+[[example]]
+line = '''Exit before auth from <203.0.113.9:41180>: (user 'bob', 0 fails): Exited normally'''
+
+[[example]]
+line = '''Exit (bob) from <203.0.113.9:39528>: Disconnect received'''

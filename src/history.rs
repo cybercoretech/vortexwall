@@ -104,6 +104,14 @@ fn line_time(line: &str) -> Option<u64> {
     if let Some(secs) = first.parse::<f64>().ok().filter(|secs| *secs > 1e9) {
         return Some(secs as u64);
     }
+    // PostgreSQL: the same with a zone by name.
+    if words.next() == Some("UTC") {
+        return format!("{first} {second}Z").parse().ok().and_then(unix);
+    }
+    // rsyslog: 2026-12-31T23:05:03.590123+01:00.
+    if let Ok(at) = first.parse() {
+        return unix(at);
+    }
     if let Some(at) = written_time(&format!("{first} {}", second.replace(',', "."))) {
         return Some(at);
     }
@@ -141,6 +149,10 @@ fn written_time(text: &str) -> Option<u64> {
     at.as_second().try_into().ok()
 }
 
+fn unix(at: Timestamp) -> Option<u64> {
+    at.as_second().try_into().ok()
+}
+
 /// A time without a zone is in the zone of this computer.
 fn local_time(at: civil::DateTime) -> Option<u64> {
     let at = at.to_zoned_datetime(TimeZone::system()).ok()?.timestamp();
@@ -154,6 +166,7 @@ fn json_time(entry: &serde_json::Value) -> Option<u64> {
         let value = entry.get(name)?;
         if let Some(text) = value.as_str() {
             // Without a zone it is UTC: programs log JSON for other programs.
+            let text = text.trim_end_matches(" UTC");
             let at = text
                 .parse::<Timestamp>()
                 .or_else(|_| format!("{text}Z").parse());

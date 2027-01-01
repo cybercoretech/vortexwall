@@ -65,6 +65,26 @@ root count, so other users on the machine can't fake them. Containers of an
 ordinary user can't be watched for the same reason. A line too long for one
 journal entry is skipped.
 
+## Asterisk
+
+In `/etc/asterisk/logger.conf`, under `[logfiles]`, then
+`asterisk -rx 'logger reload'`:
+
+```ini
+syslog.local0 => security
+```
+
+```toml
+[[watch]]
+service = "asterisk"
+filter = "asterisk"
+```
+
+Counts failed logins of phones (PJSIP) and of the manager interface. A phone
+with an account that doesn't exist counts twice per try. Only works with the
+service, not with a log file or a container. The old `chan_sip` isn't
+supported.
+
 ## Authelia
 
 ```toml
@@ -84,6 +104,18 @@ filter = "authentik"
 ```
 
 The server container, not the worker.
+
+## Dropbear
+
+```toml
+[[watch]]
+service = "dropbear"
+filter = "dropbear"
+```
+
+Older versions don't give the address of someone who tries a user that doesn't
+exist. VortexWall then counts connections that end without a login, also those
+of a monitoring check. Put its address in `allowlist`.
 
 ## Exim
 
@@ -143,6 +175,22 @@ filter = "grafana"
 
 Text and JSON.
 
+## HAProxy
+
+Needs `option httplog`.
+
+```toml
+[[watch]]
+service = "haproxy"            # or file = "/var/log/haproxy.log", or container
+filter = "haproxy"
+threshold = 15
+```
+
+Counts passwords that HAProxy asks for itself, with `http-request auth`. Logins
+that an app behind it refuses aren't counted: watch the app itself. The log
+doesn't say whether a password was sent, so the first visit, before the
+browser asks for one, counts as well. That's why the threshold is higher here.
+
 ## Home Assistant
 
 ```toml
@@ -188,6 +236,33 @@ filter = "keycloak"
 Both settings of `KC_LOG_CONSOLE_OUTPUT` work, as long as the format of the
 lines is the normal one.
 
+## MariaDB
+
+Don't open a database to the internet if you can avoid it. If you must:
+VortexWall reads MariaDB's audit plugin, which comes with MariaDB. Put this in
+a file in its config folder, such as
+`/etc/mysql/mariadb.conf.d/99-audit.cnf`, and restart MariaDB:
+
+```ini
+[mysqld]
+plugin_load_add = server_audit
+server_audit_logging = ON
+server_audit_events = CONNECT
+server_audit_output_type = syslog
+skip_name_resolve = ON
+```
+
+```toml
+[[watch]]
+service = "mariadb"
+filter = "mariadb"
+```
+
+`skip_name_resolve` makes MariaDB log addresses instead of names. Users that
+are limited to a host name can't connect over the network then: give them an
+address first. Only works with the service, not with a log file or a container.
+MySQL isn't supported.
+
 ## Nextcloud
 
 ```toml
@@ -230,6 +305,28 @@ Logins that an app behind it refuses aren't counted: watch the app itself. For
 bots looking for holes, add the same file again with `filter = "web-scanner"`.
 Failed logins to Nginx Proxy Manager's own page aren't in any log with an
 address, so don't open port 81 to the internet.
+
+## PostgreSQL
+
+Don't open a database to the internet if you can avoid it. If you must, put the
+address in the log, in `postgresql.conf`:
+
+```ini
+log_line_prefix = '%m [%p] %h '
+```
+
+```toml
+[[watch]]
+file = "/var/log/postgresql/postgresql-17-main.log"     # or a container
+filter = "postgresql"
+```
+
+With PostgreSQL 15 or newer, `log_destination = 'jsonlog'` works as well,
+without that prefix. Use it if the log isn't in English. Keep `log_hostname`
+off.
+
+Many programs try once with encryption and once without, so one wrong password
+can count twice.
 
 ## ProFTPD
 

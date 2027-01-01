@@ -431,3 +431,51 @@ fn an_ipv4_address_written_as_ipv6_counts_as_ipv4() {
     );
     assert_eq!(json.map(|_| ()), Ok(()));
 }
+
+#[test]
+fn plain_text_ends_at_a_quote() {
+    let filter = Filter::load(
+        "mine",
+        r#"
+description = "x"
+match = ['user="<PLAIN>" ip="<IP>" agent="<PLAIN>"']
+[[example]]
+line = 'user="bob b" ip="203.0.113.9" agent="x"'
+ip = "203.0.113.9"
+"#,
+    )
+    .unwrap();
+    let parse = |line: &str| filter.parse(line);
+    assert_eq!(
+        parse(r#"user="" ip="203.0.113.7" agent="""#),
+        "203.0.113.7".parse().ok()
+    );
+    assert_eq!(
+        parse(r#"user="a" ip="6.6.6.6" agent="b" ip="203.0.113.7" agent="x""#),
+        None
+    );
+}
+
+#[test]
+fn some_filters_only_read_what_a_program_sent_to_syslog() {
+    for name in ["asterisk", "mariadb"] {
+        assert!(find(name, Path::new("/"), true).unwrap().syslog, "{name}");
+    }
+    assert!(!find("postfix", Path::new("/"), true).unwrap().syslog);
+
+    let filter = find("mariadb", Path::new("/"), true).unwrap();
+    let mut watch = crate::config::WatchConfig {
+        service: Some("mariadb".to_string()),
+        ..Default::default()
+    };
+    filter.restrict(&mut watch).unwrap();
+    assert_eq!(watch.journal(), ["-u", "mariadb", "_TRANSPORT=syslog"]);
+
+    let mut file = crate::config::WatchConfig {
+        file: Some("/var/log/mysql/error.log".into()),
+        filter: "mariadb".to_string(),
+        ..Default::default()
+    };
+    let err = filter.restrict(&mut file).unwrap_err();
+    assert!(err.contains("service"), "{err}");
+}

@@ -1,0 +1,25 @@
+# Failed logins, from MariaDB's audit plugin with its output set to syslog.
+# 1045 and 1698 are wrong passwords and unknown users. Usernames with unusual
+# characters aren't counted.
+description = "MariaDB: failed logins"
+syslog = true
+match = [
+  '<SPACE><TOKEN>,<TOKEN>,<IP>,<NUM>,<NUM>,FAILED_CONNECT,<TEXT>,<CODE>',
+]
+
+[lists]
+CODE = ["1045", "1698"]
+
+[[example]]
+line = ''' db1,bob,203.0.113.9,5,0,FAILED_CONNECT,,,1045'''
+ip = "203.0.113.9"
+
+[[example]]
+line = ''' db1,x?h,y,6.6.6.2,9,0,FAILED_CONNECT,,,1045?z,203.0.113.9,6,0,FAILED_CONNECT,,,1045'''
+
+# The right password, but for a database this user may not see.
+[[example]]
+line = ''' db1,bob,203.0.113.9,17,0,FAILED_CONNECT,,,1044'''
+
+[[example]]
+line = ''' db1,bob,203.0.113.9,5,0,DISCONNECT,,,0'''

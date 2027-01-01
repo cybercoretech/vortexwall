@@ -142,17 +142,22 @@ fn every_enabled_jail_is_carried_over_or_reported() {
 fn jails_people_write_for_popular_apps_are_recognised() {
     let mut local = String::new();
     for (jail, file) in [
+        ("asterisk", "messages"),
         ("authelia", "authelia.log"),
+        ("dropbear", "auth.log"),
         ("exim", "mainlog"),
         ("exim-spam", "mainlog"),
         ("gitea", "gitea.log"),
         ("grafana", "grafana.log"),
         ("gitlab", "production.log"),
+        ("haproxy-http-auth", "haproxy.log"),
         ("hass", "home-assistant.log"),
         ("jellyfin", "log_20270101.log"),
         ("keycloak", "keycloak.log"),
+        ("mysqld-auth", "error.log"),
         ("nextcloud", "nextcloud.log"),
         ("npm", "proxy-host-2_access.log"),
+        ("postgresql", "postgresql.log"),
         ("proftpd", "proftpd.log"),
         ("proxmox", "daemon.log"),
         ("roundcube-auth", "errors.log"),
@@ -167,8 +172,10 @@ fn jails_people_write_for_popular_apps_are_recognised() {
         watched(&cfg),
         vec![
             ("/srv/authelia.log".to_string(), "authelia"),
+            ("dropbear".to_string(), "dropbear"),
             ("/srv/mainlog".to_string(), "exim"),
             ("/srv/grafana.log".to_string(), "grafana"),
+            ("/srv/haproxy.log".to_string(), "haproxy"),
             ("/srv/home-assistant.log".to_string(), "home-assistant"),
             ("/srv/nextcloud.log".to_string(), "nextcloud"),
             (
@@ -186,11 +193,14 @@ fn jails_people_write_for_popular_apps_are_recognised() {
     assert_eq!(
         skipped,
         vec![
+            "asterisk",
             "exim-spam",
             "gitea",
             "gitlab",
             "jellyfin",
             "keycloak",
+            "mysqld-auth",
+            "postgresql",
             "roundcube-auth"
         ]
     );

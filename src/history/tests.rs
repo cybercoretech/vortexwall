@@ -107,6 +107,14 @@ fn log_files_are_read_with_their_own_times() {
         line_time("2026-12-31 23:05:03.860 x"),
     );
     assert!(line_time("2026-12-31 23:05:03,860 x").is_some());
+    // PostgreSQL names the zone; rsyslog writes the time as one word.
+    for line in [
+        "2026-12-31 22:05:03.844 UTC [5] 1.2.3.4 FATAL:  x",
+        r#"{"timestamp":"2026-12-31 22:05:03.844 UTC","user":"x"}"#,
+        "2026-12-31T23:05:03.590123+01:00 host haproxy[6]: 1.2.3.4:5 x",
+    ] {
+        assert_eq!(line_time(line), Some(1_798_754_703), "{line}");
+    }
     // vsftpd writes the day without a leading zero, and the year last.
     for (vsftpd, usual) in [
         (
