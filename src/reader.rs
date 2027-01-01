@@ -9,7 +9,7 @@ use crate::detector::EVIDENCE_CHARS;
 use crate::engine::{self, Seen};
 use crate::filter::Filter;
 use crate::lines::{Lines, MAX_LINE};
-use crate::{load_config, sandbox, unix_now, Args};
+use crate::{load_config, sandbox, scan, unix_now, Args};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{self, Write};
@@ -48,6 +48,7 @@ pub enum Report {
 #[derive(Clone)]
 pub enum Reader {
     Sshd,
+    PortScan,
     Filter(Filter),
 }
 
@@ -55,6 +56,7 @@ impl Reader {
     pub fn read(&self, line: &str) -> Option<Seen> {
         match self {
             Reader::Sshd => engine::read_sshd(line),
+            Reader::PortScan => scan::read(line),
             Reader::Filter(filter) => filter.parse(line).map(Seen::Failed),
         }
     }
@@ -104,9 +106,13 @@ pub fn start(
 fn parse_report(raw: &[u8], watches: &[WatchConfig]) -> Option<Report> {
     let report = serde_json::from_slice(raw).ok()?;
     if let Report::Seen { watch, seen, .. } = &report {
-        let sshd = watches.get(*watch)?.filter == config::SSHD;
         // Only sshd can vouch for a login.
-        if sshd == matches!(seen, Seen::Failed(_)) {
+        let fits = match watches.get(*watch)?.filter.as_str() {
+            config::SSHD => matches!(seen, Seen::Login(_) | Seen::Ssh(_)),
+            config::PORT_SCAN => matches!(seen, Seen::Probe { .. }),
+            _ => matches!(seen, Seen::Failed(_)),
+        };
+        if !fits {
             return None;
         }
     }
@@ -408,6 +414,21 @@ mod tests {
         assert!(accepted(0, failure.unwrap()));
         assert!(accepted(0, Seen::Login(ip)));
         assert!(accepted(1, Seen::Failed(ip)));
+        // Only the kernel's log tells of blocked connections.
+        assert!(!accepted(0, Seen::Probe { ip, port: 1 }));
+        assert!(!accepted(1, Seen::Probe { ip, port: 1 }));
+        let scans: AppConfig = toml::from_str("[[watch]]\nfilter = \"port-scan\"").unwrap();
+        let from_kernel = |seen| {
+            let line = String::new();
+            let report = Report::Seen {
+                watch: 0,
+                seen,
+                line,
+            };
+            parse_report(&serde_json::to_vec(&report).unwrap(), &scans.watch).is_some()
+        };
+        assert!(from_kernel(Seen::Probe { ip, port: 1 }));
+        assert!(!from_kernel(Seen::Login(ip)) && !from_kernel(Seen::Failed(ip)));
         // A web server can't vouch for a login, and there is no third log.
         assert!(!accepted(1, Seen::Login(ip)));
         assert!(!accepted(0, Seen::Failed(ip)));

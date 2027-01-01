@@ -334,7 +334,7 @@ fn probing_counts_only_where_the_server_said_no() {
 #[test]
 fn every_filter_can_be_listed_with_a_block_that_works() {
     let all = catalog();
-    assert_eq!(all.len(), BUILT_IN.len() + 1, "and sshd");
+    assert_eq!(all.len(), BUILT_IN.len() + 2, "and sshd and port-scan");
     for one in &all {
         assert!(!one.description.contains("PROGRAM"), "{}", one.name);
         let cfg: crate::config::AppConfig = toml::from_str(&one.block()).unwrap();

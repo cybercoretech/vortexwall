@@ -4,6 +4,7 @@
 //! it. The lines never hold log text, which may contain passwords.
 
 use crate::engine::Ban;
+use crate::net::Net;
 use crate::state::{duration, printable};
 use crate::unix_now;
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,9 @@ pub struct Event {
     source: String,
     /// How often this address has been banned, this one included.
     times: u32,
+    /// Not a ban: an address that tried many ports.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    scan: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,6 +101,7 @@ struct Message {
     title: String,
     text: String,
     bans: Vec<Event>,
+    scans: Vec<Event>,
 }
 
 enum Failure {
@@ -113,18 +118,34 @@ fn events_dir() -> Option<PathBuf> {
 
 /// Leave word of a ban for the notifier.
 pub fn record(ban: &Ban, times: u32, now: u64) {
-    let Some(dir) = events_dir() else {
-        return;
-    };
-    let event = Event {
+    pass_on(&Event {
         at: now,
         net: ban.net.to_string(),
         secs: ban.secs,
         source: ban.source.clone(),
         times,
+        scan: false,
+    });
+}
+
+/// Leave word of a port scan that isn't a ban.
+pub fn record_scan(net: &Net, source: String, now: u64) {
+    pass_on(&Event {
+        at: now,
+        net: net.to_string(),
+        secs: 0,
+        source,
+        times: 0,
+        scan: true,
+    });
+}
+
+fn pass_on(event: &Event) {
+    let Some(dir) = events_dir() else {
+        return;
     };
-    if let Err(e) = append(&dir.join(EVENTS), &event) {
-        eprintln!("[notify] couldn't pass on a ban: {e}");
+    if let Err(e) = append(&dir.join(EVENTS), event) {
+        eprintln!("[notify] couldn't pass on an event: {e}");
     }
 }
 
@@ -197,24 +218,26 @@ impl Settings {
         printable(name.trim())
     }
 
-    fn message(&self, bans: Vec<Event>) -> Message {
-        let addresses = if bans.len() == 1 {
-            "address"
-        } else {
-            "addresses"
-        };
-        let mut lines: Vec<String> = bans.iter().take(MAX_LISTED).map(describe).collect();
-        if bans.len() > MAX_LISTED {
-            lines.push(format!("and {} more", bans.len() - MAX_LISTED));
+    fn message(&self, events: Vec<Event>) -> Message {
+        let mut lines: Vec<String> = events.iter().take(MAX_LISTED).map(describe).collect();
+        if events.len() > MAX_LISTED {
+            lines.push(format!("and {} more", events.len() - MAX_LISTED));
         }
+        let (scans, bans): (Vec<Event>, Vec<Event>) = events.into_iter().partition(|e| e.scan);
+        let addresses = |n: usize| match n {
+            1 => "1 address".to_string(),
+            n => format!("{n} addresses"),
+        };
+        let what = match (bans.len(), scans.len()) {
+            (banned, 0) => format!("banned {}", addresses(banned)),
+            (0, seen) => format!("saw {} scanning ports", addresses(seen)),
+            (banned, seen) => format!("banned {} and saw {seen} scanning ports", addresses(banned)),
+        };
         Message {
-            title: format!(
-                "VortexWall banned {} {addresses} on {}",
-                bans.len(),
-                self.machine()
-            ),
+            title: format!("VortexWall {what} on {}", self.machine()),
             text: lines.join("\n"),
             bans,
+            scans,
         }
     }
 
@@ -246,6 +269,9 @@ impl Settings {
 }
 
 fn describe(ban: &Event) -> String {
+    if ban.scan {
+        return format!("{} tried many ports (not banned)", printable(&ban.net));
+    }
     let again = match ban.times {
         0 | 1 => String::new(),
         n => format!(", ban number {n}"),
@@ -334,7 +360,12 @@ impl Channel {
 
     /// What curl has to do, as its config file.
     fn request(&self, message: &Message) -> Result<String, String> {
-        let Message { title, text, bans } = message;
+        let Message {
+            title,
+            text,
+            bans,
+            scans,
+        } = message;
         let both = format!("{title}\n{text}");
         match self {
             Channel::Ntfy { url, topic, token } => post(
@@ -361,7 +392,7 @@ impl Channel {
             Channel::Webhook { url, token } => post(
                 web_url(url)?,
                 bearer(token),
-                &json!({"title": title, "message": text, "bans": bans}),
+                &json!({"title": title, "message": text, "bans": bans, "scans": scans}),
             ),
             Channel::Email {
                 url,
@@ -469,6 +500,7 @@ pub fn test() -> Result<(), String> {
         title: format!("VortexWall on {}", settings.machine()),
         text: "This is a test. Messages about bans will arrive here.".to_string(),
         bans: Vec::new(),
+        scans: Vec::new(),
     };
     match settings.deliver(&message, &[]) {
         0 => {

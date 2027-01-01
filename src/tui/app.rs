@@ -286,7 +286,7 @@ impl App {
         let (ip, tone) = match seen {
             Seen::Login(ip) => (ip, Tone::Good),
             Seen::Ssh(event) => (event.ip, Tone::Plain),
-            Seen::Failed(ip) => (ip, Tone::Plain),
+            Seen::Failed(ip) | Seen::Probe { ip, .. } => (ip, Tone::Plain),
         };
         let net = self.engine.block(ip);
         let counted = self.engine.counted();
@@ -314,6 +314,7 @@ impl App {
             "DRY-RUN" if text.starts_with("would ban ") => ("dry run", Tone::Ban),
             "spared" => ("spared", Tone::Good),
             "limit" => ("limit", Tone::Ban),
+            "scan" => ("scan", Tone::Ban),
             _ => return,
         };
         match tag {

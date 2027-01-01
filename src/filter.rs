@@ -250,14 +250,19 @@ impl BuiltIn {
 pub struct Choice {
     pub name: String,
     pub description: String,
-    /// Where its log usually is, as a line of a `[[watch]]`.
+    /// Where its log usually is, as a line of a `[[watch]]`. Empty if that
+    /// is not for you to choose.
     pub source: &'static str,
 }
 
 impl Choice {
     /// What to add to the config.
     pub fn block(&self) -> String {
-        format!("[[watch]]\n{}\nfilter = \"{}\"", self.source, self.name)
+        let source = match self.source {
+            "" => String::new(),
+            line => format!("{line}\n"),
+        };
+        format!("[[watch]]\n{source}filter = \"{}\"", self.name)
     }
 }
 
@@ -268,12 +273,17 @@ pub fn catalog() -> Vec<Choice> {
         description: "Failed SSH logins".to_string(),
         source: r#"service = "sshd""#,
     };
+    let port_scan = Choice {
+        name: crate::config::PORT_SCAN.to_string(),
+        description: "Port scans, from what ufw blocked".to_string(),
+        source: "",
+    };
     let others = BUILT_IN.iter().map(|one| Choice {
         name: one.name.to_string(),
         description: one.description(),
         source: one.source,
     });
-    std::iter::once(sshd).chain(others).collect()
+    [sshd, port_scan].into_iter().chain(others).collect()
 }
 
 /// What a filter file contains.
@@ -688,7 +698,7 @@ pub fn find(name: &str, dir: &Path, enforce: bool) -> Result<Filter, String> {
     let text = std::fs::read_to_string(&path).map_err(|e| {
         let known: Vec<&str> = BUILT_IN.iter().map(|b| b.name).collect();
         format!(
-            "no filter \"{name}\": {}: {e} (built in: sshd, {})",
+            "no filter \"{name}\": {}: {e} (built in: sshd, port-scan, {})",
             path.display(),
             known.join(", ")
         )
