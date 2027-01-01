@@ -17,6 +17,8 @@ regex = "1"
 cybercore = { version = "0.8", default-features = false, features = ["fs"] }
 jiff = { version = "1.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+landlock = "0.4"
+rustix = { version = "1.1", default-features = false, features = ["std", "thread"] }
 
 [[bin]]
 name = "vortexwall"

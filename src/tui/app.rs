@@ -6,8 +6,8 @@ use crate::config::{AppConfig, WatchConfig};
 use crate::engine::{Action, Engine, Seen};
 use crate::history::{self, Entry, Login, Outcome};
 use crate::net::Net;
+use crate::reader::Reader;
 use crate::state::{printable, State};
-use crate::Reader;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 

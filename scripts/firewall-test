@@ -103,6 +103,19 @@ fail_logins() {
 }
 
 start
+# The process that reads the logs must not be able to do anything else.
+reader=$(pgrep -P "$daemon") || fail "no separate log reader"
+[[ $(wc -w <<<"$reader") -eq 1 ]] || fail "expected one reader, got: $reader"
+status() { sed -n "s/^$1:[[:space:]]*//p" "/proc/$reader/status"; }
+# At most CAP_DAC_READ_SEARCH (bit 2): reading files that belong to others.
+(((0x$(status CapPrm) & ~4) == 0)) || fail "the log reader kept privileges: $(status CapPrm)"
+[[ $(status NoNewPrivs) == 1 ]] || fail "the log reader can gain privileges"
+for child in $(pgrep -P "$reader"); do
+    (((0x$(sed -n 's/^CapPrm:[[:space:]]*//p' "/proc/$child/status") & ~4) == 0)) ||
+        fail "a program the log reader runs kept privileges"
+done
+grep -q '\[reader\] sandboxed' "$work/log" || echo "note: $(grep -F '[reader]' "$work/log")"
+pass "the log reader has no power over the firewall"
 printf 'broken \377\376 text\n' >>"$work/journal"
 # A line break inside one entry, followed by a forged line.
 for port in 1 2 3; do
@@ -269,6 +282,18 @@ grep -q 'bob' "$work/events/bans.jsonl" && fail "log text in an event"
 bans | grep -qE '6\.6\.6\.6|198\.51\.100\.99' && fail "banned a forged address"
 pass "log files are watched with built-in and custom filters"
 
+# One endless line must not fill the memory, or hide what comes after it.
+reader=$(pgrep -P "$daemon")
+head -c 60000000 /dev/zero | tr '\0' x >>"$work/access.log"
+echo >>"$work/access.log"
+for _ in 1 2 3; do
+    echo '198.51.100.25 - bob [31/Dec/2026:23:05:03 +0000] "GET / HTTP/1.1" 401 180 "-" "-"' >>"$work/access.log"
+done
+logged "[BANNED] 198.51.100.25 for 1h"
+peak=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB/\1/p' "/proc/$reader/status")
+((peak < 50000)) || fail "the log reader used $peak kB for one long line"
+pass "an endless line doesn't fill the memory ($peak kB)"
+
 mv "$work/access.log" "$work/access.log.1"
 : >"$work/access.log"
 sleep 1.5
@@ -292,5 +317,22 @@ sed -i 's/from <IP>/from <IP> <TEXT>/; s/from 203.0.113.9"$/from 203.0.113.9 ok"
 "$bin" --config "$work/config.toml" >"$work/log" 2>&1 && fail "ran with a filter that can be fooled"
 grep -q "could fool this filter" "$work/log" || fail "no reason given"
 pass "refuses to start with a filter that can be fooled"
+
+echo 'threshold = 3' >"$work/config.toml"
+: >"$work/journal"
+start
+reader=$(pgrep -P "$daemon")
+kill -9 "$reader"
+wait "$daemon" && fail "went on without its log reader"
+daemon=
+grep -q "log reader stopped" "$work/log" || fail "no reason given"
+start
+reader=$(pgrep -P "$daemon")
+kill -9 "$daemon"
+wait "$daemon" 2>/dev/null || true
+daemon=
+for _ in {1..30}; do kill -0 "$reader" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$reader" 2>/dev/null && fail "the log reader outlived the daemon"
+pass "the daemon and its log reader stop together"
 
 echo "all firewall tests passed"

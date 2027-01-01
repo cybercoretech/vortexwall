@@ -7,26 +7,26 @@ mod firewall;
 mod history;
 mod import;
 mod lifts;
+mod lines;
 mod net;
 mod nft;
 mod notify;
+mod reader;
+mod sandbox;
 mod state;
 mod tui;
 
 use clap::Parser;
-use engine::{Action, Engine, Seen};
-use filter::Filter;
+use engine::{Action, Engine};
 use firewall::Firewall;
 use net::Net;
+use reader::{Reader, Report};
 use state::State;
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command as TokioCommand;
-use tokio::sync::mpsc;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -83,6 +83,10 @@ struct Args {
     /// ban, gone — and exit. Stop the service first, or it rebuilds the table.
     #[arg(long)]
     teardown: bool,
+
+    /// The daemon runs itself a second time with this, to read the logs.
+    #[arg(long, hide = true)]
+    read_logs: bool,
 
     /// Check the config and every filter it uses, and exit.
     #[arg(long)]
@@ -202,131 +206,6 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// A line from one of the watched logs, and which one.
-type Line = (usize, String);
-
-/// Follow one log for good, sending every line down `tx`. If the program
-/// doing the reading exits (which shouldn't happen), it is started again; a
-/// journal then continues where it stopped, so nothing in between is missed.
-/// `quiet` keeps it from printing over the terminal interface.
-async fn follow(index: usize, watch: config::WatchConfig, tx: mpsc::Sender<Line>, quiet: bool) {
-    let source = watch.source();
-    let mut since = unix_now();
-    loop {
-        if !quiet {
-            println!("[watch] following {source}");
-        }
-        let mut command = match (&watch.service, &watch.file) {
-            (None, Some(file)) => {
-                // -F keeps going when the log is rotated.
-                let mut c = TokioCommand::new("tail");
-                c.args(["-n", "0", "-F", "--"]).arg(file);
-                c
-            }
-            _ => {
-                // JSON, because plain output prints a line break inside an
-                // entry as if a new entry started there.
-                let mut c = TokioCommand::new("journalctl");
-                c.args(["-f", "-u", &source, "-o", "json", "--all"]);
-                c.arg("--output-fields=MESSAGE").arg("--since");
-                c.arg(format!("@{since}"));
-                c
-            }
-        };
-        if quiet {
-            command.stderr(std::process::Stdio::null());
-        }
-        let child = command
-            .stdout(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn();
-
-        match child {
-            Ok(mut child) => {
-                if let Some(stdout) = child.stdout.take() {
-                    // Not `lines()`: that gives up at the first invalid UTF-8.
-                    let mut lines = BufReader::new(stdout).split(b'\n');
-                    while let Ok(Some(raw)) = lines.next_segment().await {
-                        let line = if watch.service.is_some() {
-                            journal_message(&raw)
-                        } else {
-                            Some(String::from_utf8_lossy(&raw).into_owned())
-                        };
-                        if let Some(line) = line {
-                            let _ = tx.send((index, line)).await;
-                        }
-                    }
-                }
-                since = unix_now();
-                if !quiet {
-                    eprintln!("[watch] stopped following {source} — trying again in 10s");
-                }
-            }
-            Err(e) if !quiet => eprintln!("[watch] couldn't follow {source}: {e}"),
-            Err(_) => {}
-        }
-        tokio::time::sleep(Duration::from_secs(10)).await;
-    }
-}
-
-/// The message in one `journalctl -o json` entry, always as a single line.
-fn journal_message(entry: &[u8]) -> Option<String> {
-    message_of(&serde_json::from_slice(entry).ok()?)
-}
-
-fn message_of(entry: &serde_json::Value) -> Option<String> {
-    let message = match entry.get("MESSAGE")? {
-        serde_json::Value::String(text) => text.clone(),
-        // Anything that isn't clean UTF-8 arrives as a list of bytes.
-        serde_json::Value::Array(bytes) => {
-            let bytes: Vec<u8> = bytes
-                .iter()
-                .filter_map(|b| b.as_u64()?.try_into().ok())
-                .collect();
-            String::from_utf8_lossy(&bytes).into_owned()
-        }
-        _ => return None,
-    };
-    Some(message.replace(['\n', '\r'], "?"))
-}
-
-/// Teach the lockout guard about logins from before the daemon started.
-async fn learn_past_logins(engine: &mut Engine, cfg: &config::AppConfig) {
-    if cfg.trust_login_days == 0 {
-        return;
-    }
-    for watch in cfg.watch.iter().filter(|w| w.filter == config::SSHD) {
-        let source = watch.source();
-        let output = TokioCommand::new("journalctl")
-            .args(["-u", &source, "-o", "short-unix", "-q", "--no-pager"])
-            .args(["--grep", "^Accepted ", "--since"])
-            .arg(format!("-{} days", cfg.trust_login_days))
-            .output()
-            .await;
-        match output {
-            Ok(output) => {
-                for line in String::from_utf8_lossy(&output.stdout).lines() {
-                    engine.learn_login(line);
-                }
-                // Finding nothing is also an exit code of 1, but a silent one.
-                if !output.status.success() && !output.stderr.is_empty() {
-                    eprintln!(
-                        "[guard] couldn't read past logins for {}: {}",
-                        source,
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    );
-                }
-            }
-            Err(e) => eprintln!("[guard] couldn't read past logins: {e}"),
-        }
-    }
-    println!(
-        "[guard] {} address(es) logged in within {} days and won't be banned automatically",
-        engine.state().logins.len(),
-        cfg.trust_login_days
-    );
-}
-
 /// How often to drop stale tracking state and check the table is still there.
 const UPKEEP_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -362,11 +241,11 @@ fn load_config(args: &Args, enforce: bool) -> io::Result<(config::AppConfig, Vec
             if enforce {
                 config::check_trusted(path).map_err(invalid)?;
             }
-            println!("[Configuration] using {}", path.display());
+            eprintln!("[Configuration] using {}", path.display());
             config::load(path).map_err(invalid)?
         }
         None => {
-            println!("[Configuration] no config file found — running with built-in defaults");
+            eprintln!("[Configuration] no config file found — running with built-in defaults");
             toml::from_str("").map_err(|e| invalid(e.to_string()))?
         }
     };
@@ -387,22 +266,6 @@ fn load_config(args: &Args, enforce: bool) -> io::Result<(config::AppConfig, Vec
         .collect::<Result<_, String>>()
         .map_err(invalid)?;
     Ok((cfg, readers))
-}
-
-/// How to understand one watched log.
-#[derive(Clone)]
-enum Reader {
-    Sshd,
-    Filter(Filter),
-}
-
-impl Reader {
-    fn read(&self, line: &str) -> Option<Seen> {
-        match self {
-            Reader::Sshd => engine::read_sshd(line),
-            Reader::Filter(filter) => filter.parse(line).map(Seen::Failed),
-        }
-    }
 }
 
 fn check(args: &Args) -> io::Result<()> {
@@ -436,7 +299,7 @@ fn update_blocklists(args: &Args) -> io::Result<()> {
 }
 
 async fn run_daemon(args: Args) -> io::Result<()> {
-    let (cfg, readers) = load_config(&args, !args.dry_run)?;
+    let (cfg, _) = load_config(&args, !args.dry_run)?;
     println!(
         "[Configuration] threshold={} window={}s ban={}s growth={:?} allowlist={} dry_run={} watching={:?}",
         cfg.threshold,
@@ -461,13 +324,23 @@ async fn run_daemon(args: Args) -> io::Result<()> {
     let loaded = load_state(&state_path, args.dry_run);
     let mut engine = Engine::new(cfg.clone(), loaded.clone());
 
-    // Start tailing before reading the past, so no login falls in between.
-    let (tx, mut rx) = mpsc::channel::<Line>(256);
-    for (index, watch) in cfg.watch.iter().enumerate() {
-        tokio::spawn(follow(index, watch.clone(), tx.clone(), false));
+    let path = args.config.clone().or_else(config::default_config_path);
+    let (_reader, mut reports) = reader::start(path.as_deref(), args.dry_run, &cfg)?;
+    let stopped = || io::Error::other("the log reader stopped, so nothing would be noticed");
+    loop {
+        match reports.recv().await.ok_or_else(stopped)? {
+            Report::PastLogin { ip, at } => engine.learn_login(ip, at.min(unix_now())),
+            Report::Ready => break,
+            Report::Seen { .. } => {}
+        }
     }
-    drop(tx); // the loop below exits if all watchers die AND drop their senders
-    learn_past_logins(&mut engine, &cfg).await;
+    if cfg.trust_login_days > 0 {
+        println!(
+            "[guard] {} address(es) logged in within {} days and won't be banned automatically",
+            engine.state().logins.len(),
+            cfg.trust_login_days
+        );
+    }
 
     let mut firewall = Firewall::default();
     if !args.dry_run {
@@ -492,11 +365,8 @@ async fn run_daemon(args: Args) -> io::Result<()> {
     };
 
     loop {
-        let (index, line) = tokio::select! {
-            line = rx.recv() => match line {
-                Some(line) => line,
-                None => break,
-            },
+        let report = tokio::select! {
+            report = reports.recv() => report.ok_or_else(stopped)?,
             _ = upkeep.tick() => {
                 engine.prune(unix_now());
                 if !args.dry_run {
@@ -512,11 +382,11 @@ async fn run_daemon(args: Args) -> io::Result<()> {
             }
         };
 
+        let Report::Seen { watch, seen, line } = report else {
+            continue;
+        };
         let now = unix_now();
-        let action = readers[index]
-            .read(&line)
-            .and_then(|seen| engine.take(&seen, &line, now));
-        match action {
+        match engine.take(&seen, &line, now) {
             None => {}
             Some(Action::Protected(ip)) => println!(
                 "[protected] {ip} had an auth failure but is loopback/private — never a ban candidate"
@@ -530,7 +400,7 @@ async fn run_daemon(args: Args) -> io::Result<()> {
                 cfg.max_bans_per_minute
             ),
             Some(Action::Ban(mut decision)) => {
-                decision.source = cfg.watch[index].source();
+                decision.source = cfg.watch[watch].source();
                 let length = state::duration(decision.secs);
                 if args.dry_run {
                     println!(
@@ -557,14 +427,24 @@ async fn run_daemon(args: Args) -> io::Result<()> {
             }
         }
     }
+}
 
-    Ok(())
+fn main() -> ExitCode {
+    let args = Args::parse();
+    if args.read_logs {
+        return match reader::main(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[reader] {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    run(args)
 }
 
 #[tokio::main]
-async fn main() -> ExitCode {
-    let args = Args::parse();
-
+async fn run(args: Args) -> ExitCode {
     if args.admin {
         return match run_admin(&args) {
             Ok(code) => ExitCode::from(code as u8),
@@ -805,20 +685,5 @@ mod tests {
         assert_eq!(pick_unit(false, false, false), "vortexwall");
         // Dry-run started by hand while enforcement is only enabled for boot.
         assert_eq!(pick_unit(true, false, true), "vortexwall");
-    }
-
-    #[test]
-    fn a_journal_entry_stays_one_line() {
-        let read = |json: &str| journal_message(json.as_bytes());
-        assert_eq!(read(r#"{"MESSAGE":"hi"}"#).as_deref(), Some("hi"));
-        // A line break in a username must not start a new log line.
-        assert_eq!(read(r#"{"MESSAGE":"a\nb"}"#).as_deref(), Some("a?b"));
-        // journalctl writes text that isn't clean UTF-8 as a list of bytes.
-        assert_eq!(
-            read(r#"{"MESSAGE":[104,105,10,255]}"#).as_deref(),
-            Some("hi?\u{fffd}")
-        );
-        assert_eq!(read(r#"{"OTHER":"x"}"#), None);
-        assert_eq!(read("not json"), None);
     }
 }
