@@ -9,8 +9,11 @@ doesn't — read this before ever turning off `--dry-run`.
 
 - **No network access at all.** The daemon only reads local logs
   (`journalctl`, `tail`) and shells out to `nft`; its service can't open an
-  internet connection. Blocklists are downloaded by a separate service that
-  can, but has no power over the firewall. Nothing is ever uploaded.
+  internet connection. Separate services that can download blocklists and look
+  up the names on your allowlist, but have no power over the firewall. Nothing
+  is ever uploaded.
+- **A name on the allowlist** is as safe as the account that controls it:
+  whoever can change where it points decides who is never banned.
 - **Forged log lines.** The log is still a way in: sshd writes the
   username and the disconnect message exactly as the client sent them, so
   anyone who can reach port 22 can put text in it. In 0.1.0 that text could
