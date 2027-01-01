@@ -142,6 +142,26 @@ pub fn import(dir: &Path, has_unit: &dyn Fn(&str) -> bool) -> Result<Import, Str
     })
 }
 
+/// Filters for programs of which VortexWall reads another log than fail2ban.
+const OTHER_LOG: [&str; 16] = [
+    "asterisk",
+    "authentik",
+    "forgejo",
+    "gitea",
+    "gitlab",
+    "immich",
+    "jellyfin",
+    "keycloak",
+    "mariadb",
+    "mysql",
+    "mysqld",
+    "mysqld-auth",
+    "postgres",
+    "postgresql",
+    "roundcube",
+    "roundcube-auth",
+];
+
 const APPS: &str = "https://github.com/cybercoretech/vortexwall/blob/main/docs/apps.md";
 
 /// Red Hat and Arch call it httpd.
@@ -229,13 +249,14 @@ impl Importer<'_> {
             "recidive" => Err(
                 "not needed: repeat offenders are banned for longer on their own".to_string(),
             ),
+            "dropbear" => service("dropbear".to_string(), "dropbear"),
             "proxmox" | "proxmox-ve" | "pve" => service("pvedaemon".to_string(), "proxmox"),
             "npm" | "nginx-proxy-manager" => Ok(self.web(
                 jail,
                 "nginx-proxy-manager",
                 "/data/logs/proxy-host-1_access.log",
             )),
-            "roundcube" | "roundcube-auth" | "gitlab" | "keycloak" | "jellyfin" | "gitea" | "forgejo" | "immich" | "authentik" => Err(format!(
+            name if OTHER_LOG.contains(&name) => Err(format!(
                 "VortexWall can watch it, but reads another log. See {APPS}"
             )),
             "exim-spam" => Err("VortexWall only counts failed mail logins, not spam".to_string()),
@@ -250,6 +271,7 @@ impl Importer<'_> {
             ("bitwarden", "vaultwarden"),
             ("exim", "exim"),
             ("grafana", "grafana"),
+            ("haproxy", "haproxy"),
             ("hass", "home-assistant"),
             ("home-assistant", "home-assistant"),
             ("homeassistant", "home-assistant"),

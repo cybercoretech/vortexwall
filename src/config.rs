@@ -48,6 +48,9 @@ pub struct WatchConfig {
     pub threshold: Option<usize>,
     pub window_secs: Option<u64>,
     pub ban_secs: Option<u64>,
+    /// Set by a filter that may only read syslog entries.
+    #[serde(skip)]
+    pub syslog_only: bool,
     /// Port scans only: send a message, never ban.
     #[serde(default)]
     pub alert_only: bool,
@@ -91,7 +94,14 @@ impl WatchConfig {
             Some(name) => vec!["_UID=0".to_string(), format!("CONTAINER_NAME={name}")],
             // Set by the journal itself: no program can write as the kernel.
             None if self.is_port_scan() => vec!["_TRANSPORT=kernel".to_string()],
-            None => vec!["-u".to_string(), self.source()],
+            None => {
+                let mut entries = vec!["-u".to_string(), self.source()];
+                if self.syslog_only {
+                    // journald sets this itself, so nobody can fake it.
+                    entries.push("_TRANSPORT=syslog".to_string());
+                }
+                entries
+            }
         }
     }
 }

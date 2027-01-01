@@ -262,7 +262,7 @@ fn invalid(e: String) -> io::Error {
 /// written them.
 fn load_config(args: &Args, enforce: bool) -> io::Result<(config::AppConfig, Vec<Reader>)> {
     let path = args.config.clone().or_else(config::default_config_path);
-    let cfg = match &path {
+    let mut cfg = match &path {
         Some(path) => {
             if enforce {
                 config::check_trusted(path).map_err(invalid)?;
@@ -284,11 +284,15 @@ fn load_config(args: &Args, enforce: bool) -> io::Result<(config::AppConfig, Vec
         .join("filters.d");
     let readers = cfg
         .watch
-        .iter()
+        .iter_mut()
         .map(|watch| match watch.filter.as_str() {
             config::SSHD => Ok(Reader::Sshd),
             config::PORT_SCAN => Ok(Reader::PortScan),
-            name => filter::find(name, &filters_dir, enforce).map(Reader::Filter),
+            name => {
+                let filter = filter::find(name, &filters_dir, enforce)?;
+                filter.restrict(watch)?;
+                Ok(Reader::Filter(filter))
+            }
         })
         .collect::<Result<_, String>>()
         .map_err(invalid)?;

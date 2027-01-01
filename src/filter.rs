@@ -9,6 +9,7 @@
 
 mod json;
 
+use crate::config::WatchConfig;
 use json::Json;
 use regex::Regex;
 use serde::Deserialize;
@@ -42,6 +43,12 @@ const BUILT_IN: &[BuiltIn] = &[
         login_page: None,
     },
     BuiltIn {
+        name: "asterisk",
+        source: r#"service = "asterisk""#,
+        files: &[include_str!("../filters/asterisk.toml")],
+        login_page: None,
+    },
+    BuiltIn {
         name: "authelia",
         source: r#"container = "authelia""#,
         files: &[
@@ -66,6 +73,12 @@ const BUILT_IN: &[BuiltIn] = &[
         name: "dovecot",
         source: r#"service = "dovecot""#,
         files: &[include_str!("../filters/dovecot.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "dropbear",
+        source: r#"service = "dropbear""#,
+        files: &[include_str!("../filters/dropbear.toml")],
         login_page: None,
     },
     BuiltIn {
@@ -102,6 +115,12 @@ const BUILT_IN: &[BuiltIn] = &[
         login_page: None,
     },
     BuiltIn {
+        name: "haproxy",
+        source: r#"service = "haproxy""#,
+        files: &[include_str!("../filters/haproxy.toml")],
+        login_page: None,
+    },
+    BuiltIn {
         name: "home-assistant",
         source: r#"file = "/srv/homeassistant/home-assistant.log""#,
         files: &[include_str!("../filters/home-assistant.toml")],
@@ -132,6 +151,12 @@ const BUILT_IN: &[BuiltIn] = &[
         login_page: None,
     },
     BuiltIn {
+        name: "mariadb",
+        source: r#"service = "mariadb""#,
+        files: &[include_str!("../filters/mariadb.toml")],
+        login_page: None,
+    },
+    BuiltIn {
         name: "nextcloud",
         source: r#"file = "/srv/nextcloud/data/nextcloud.log""#,
         files: &[include_str!("../filters/nextcloud.toml")],
@@ -153,6 +178,15 @@ const BUILT_IN: &[BuiltIn] = &[
         name: "postfix",
         source: r#"service = "postfix""#,
         files: &[include_str!("../filters/postfix.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "postgresql",
+        source: r#"file = "/var/log/postgresql/postgresql-17-main.log""#,
+        files: &[
+            include_str!("../filters/postgresql.toml"),
+            include_str!("../filters/postgresql-json.toml"),
+        ],
         login_page: None,
     },
     BuiltIn {
@@ -223,7 +257,10 @@ impl BuiltIn {
             let filter = Filter::load(self.name, &self.fill_in(file))?;
             match &mut all {
                 None => all = Some(filter),
-                Some(all) => all.shapes.extend(filter.shapes),
+                Some(all) => {
+                    all.syslog |= filter.syslog;
+                    all.shapes.extend(filter.shapes);
+                }
             }
         }
         all.ok_or_else(|| format!("filter \"{}\" is empty", self.name))
@@ -295,6 +332,11 @@ struct FilterFile {
     format: Format,
     /// For JSON: the field with the address, unless <IP> is in one.
     ip: Option<String>,
+    /// Only read what the program sent to syslog, not what it printed. For
+    /// programs that don't clean usernames: a line break in one starts a new
+    /// entry in printed output, but not in syslog.
+    #[serde(default)]
+    syslog: bool,
     /// Text with placeholders, or for JSON, fields and what they hold.
     #[serde(rename = "match")]
     matches: Vec<toml::Value>,
@@ -344,12 +386,13 @@ struct Example {
 }
 
 /// The placeholders, and the characters each one stands for.
-const PLACEHOLDERS: [(&str, &str, Hole); 6] = [
+const PLACEHOLDERS: [(&str, &str, Hole); 7] = [
     ("<IP>", "[0-9a-fA-F:.]+", Hole::Word),
     ("<NUM>", "[0-9]+", Hole::Word),
     ("<TOKEN>", "[A-Za-z0-9._:/+=-]+", Hole::Word),
     ("<SPACE>", " +", Hole::Word),
     ("<QUOTED>", r#"(?:[^"\\]|\\.)*"#, Hole::Quoted),
+    ("<PLAIN>", r#"[^"]*"#, Hole::Text),
     ("<TEXT>", ".*", Hole::Text),
 ];
 
@@ -418,7 +461,7 @@ impl Pattern {
                     continue;
                 }
                 return Err(format!(
-                    "{name} is not a placeholder; use <IP>, <NUM>, <TOKEN>, <SPACE>, <QUOTED>, <TEXT> or a list of your own"
+                    "{name} is not a placeholder; use <IP>, <NUM>, <TOKEN>, <SPACE>, <QUOTED>, <PLAIN>, <TEXT> or a list of your own"
                 ));
             }
             let literal = regex::escape(c.encode_utf8(&mut [0; 4]));
@@ -492,6 +535,8 @@ fn unknown_placeholder(text: &str) -> Option<&str> {
 #[derive(Clone)]
 pub struct Filter {
     pub description: String,
+    /// Only for what the program sent to syslog.
+    pub syslog: bool,
     /// The formats it understands, usually one.
     shapes: Vec<Shape>,
 }
@@ -536,6 +581,7 @@ impl Filter {
             )?),
         };
         let filter = Self {
+            syslog: file.syslog,
             shapes: vec![shape],
             description: file.description,
         };
@@ -559,6 +605,18 @@ impl Filter {
             }
         }
         Ok(filter)
+    }
+
+    /// Keep a log to what this filter may read.
+    pub fn restrict(&self, watch: &mut WatchConfig) -> Result<(), String> {
+        if self.syslog && watch.service.is_none() {
+            return Err(format!(
+                "filter \"{}\" only works with service = \"...\", not with a file or a container",
+                watch.filter
+            ));
+        }
+        watch.syslog_only = self.syslog;
+        Ok(())
     }
 
     /// The address that failed to log in, if this line says one did.

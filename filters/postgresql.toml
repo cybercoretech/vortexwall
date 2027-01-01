@@ -1,0 +1,22 @@
+# Wrong passwords, and connections from addresses that pg_hba.conf doesn't
+# allow. Needs the address in front: log_line_prefix = '%m [%p] %h '. PostgreSQL
+# starts the next line with a tab if a username has a line break in it.
+description = "PostgreSQL: failed logins"
+match = [
+  '<TOKEN> <TOKEN> <TOKEN> [<NUM>] <IP> FATAL:  password authentication failed for user "<TEXT>',
+  '<TOKEN> <TOKEN> <TOKEN> [<NUM>] <IP> FATAL:  no pg_hba.conf entry for host <TEXT>',
+]
+
+[[example]]
+line = '''2027-01-01 06:24:35.899 UTC [3228] 203.0.113.9 FATAL:  password authentication failed for user "x" 6.6.6.1 FATAL:  password authentication failed for user "y"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 06:24:35.899 UTC [3228] 203.0.113.9 FATAL:  no pg_hba.conf entry for host "203.0.113.9", user "bob", database "nodb", no encryption'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''	2027-01-01 06:00:00.000 UTC [9] 6.6.6.2 FATAL:  password authentication failed for user "y"'''
+
+[[example]]
+line = '''2027-01-01 06:24:35.899 UTC [3228] 203.0.113.9 FATAL:  database "nodb" does not exist'''

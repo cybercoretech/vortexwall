@@ -1,0 +1,46 @@
+# Passwords that HAProxy itself refused (http-request auth), in its HTTP log:
+# from the journal, or from a file written by rsyslog. HAProxy marks requests
+# it answered itself with <NOSRV>, so a 401 from your app doesn't count.
+#
+# The log doesn't say whether a password was sent, so a browser's first visit,
+# before it asks for one, counts as well.
+description = "HAProxy: failed HTTP logins"
+match = [
+  '<IP>:<NUM> [<TOKEN>] <TOKEN> <TOKEN>/<NOSERVER> <TOKEN> 401 <NUM> <TEXT>',
+  '<IP>:<NUM> [<TOKEN>] <TOKEN>~ <TOKEN>/<NOSERVER> <TOKEN> 401 <NUM> <TEXT>',
+  '<TOKEN> <TOKEN> haproxy[<NUM>]: <IP>:<NUM> [<TOKEN>] <TOKEN> <TOKEN>/<NOSERVER> <TOKEN> 401 <NUM> <TEXT>',
+  '<TOKEN> <TOKEN> haproxy[<NUM>]: <IP>:<NUM> [<TOKEN>] <TOKEN>~ <TOKEN>/<NOSERVER> <TOKEN> 401 <NUM> <TEXT>',
+  '<TOKEN><SPACE><NUM> <TOKEN> <TOKEN> haproxy[<NUM>]: <IP>:<NUM> [<TOKEN>] <TOKEN> <TOKEN>/<NOSERVER> <TOKEN> 401 <NUM> <TEXT>',
+  '<TOKEN><SPACE><NUM> <TOKEN> <TOKEN> haproxy[<NUM>]: <IP>:<NUM> [<TOKEN>] <TOKEN>~ <TOKEN>/<NOSERVER> <TOKEN> 401 <NUM> <TEXT>',
+]
+
+[lists]
+NOSERVER = ["<NOSRV>"]
+
+[[example]]
+line = '''203.0.113.9:45954 [01/Jan/2027:06:24:36.590] web web/<NOSRV> 0/-1/-1/-1/0 401 246 - - LR-- 1/1/0/0/0 0/0 {q#7D #22GET / HTTP/1.1#22} "GET /#22_6.6.6.1:1 HTTP/1.1"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''203.0.113.9:45954 [01/Jan/2027:06:24:36.590] web~ web/<NOSRV> 0/-1/-1/-1/0 401 246 - - LR-- 1/1/0/0/0 0/0 {q#7D #22GET / HTTP/1.1#22} "GET /#22_6.6.6.1:1 HTTP/1.1"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01T06:24:36.590123+00:00 web1 haproxy[638]: 203.0.113.9:45954 [01/Jan/2027:06:24:36.590] web web/<NOSRV> 0/-1/-1/-1/0 401 246 - - LR-- 1/1/0/0/0 0/0 {q#7D #22GET / HTTP/1.1#22} "GET /#22_6.6.6.1:1 HTTP/1.1"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01T06:24:36.590123+00:00 web1 haproxy[638]: 203.0.113.9:45954 [01/Jan/2027:06:24:36.590] web~ web/<NOSRV> 0/-1/-1/-1/0 401 246 - - LR-- 1/1/0/0/0 0/0 {q#7D #22GET / HTTP/1.1#22} "GET /#22_6.6.6.1:1 HTTP/1.1"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''Jan  1 06:24:36 web1 haproxy[638]: 203.0.113.9:45954 [01/Jan/2027:06:24:36.590] web web/<NOSRV> 0/-1/-1/-1/0 401 246 - - LR-- 1/1/0/0/0 0/0 {q#7D #22GET / HTTP/1.1#22} "GET /#22_6.6.6.1:1 HTTP/1.1"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''Jan  1 06:24:36 web1 haproxy[638]: 203.0.113.9:45954 [01/Jan/2027:06:24:36.590] web~ web/<NOSRV> 0/-1/-1/-1/0 401 246 - - LR-- 1/1/0/0/0 0/0 {q#7D #22GET / HTTP/1.1#22} "GET /#22_6.6.6.1:1 HTTP/1.1"'''
+ip = "203.0.113.9"
+
+# A 401 from the app.
+[[example]]
+line = '''203.0.113.9:45984 [01/Jan/2027:06:24:36.592] web b/s1 0/0/0/0/0 401 109 - - ---- 1/1/0/0/0 0/0 {} "GET /app HTTP/1.1"'''

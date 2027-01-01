@@ -76,7 +76,7 @@ Something wrong or out of date? [Open an issue](https://github.com/cybercoretech
 | **Your own rules** | Plain text, tested against forged lines | Regular expressions | Regular expressions | YAML and patterns | Your own parser program |
 | **Longer bans for repeat offenders** | Yes | Setting | Yes | Setting | Yes |
 | **Shared blocklists** | Optional, download only, and any list of your own | Can report bans to others | Planned | Yes, and shares the attacks you see unless you opt out | Not built in |
-| **Programs it can watch** | 27 | About 100 | 88 | Large online hub | SSH, mail, FTP, web and more |
+| **Programs it can watch** | 32 | About 100 | 88 | Large online hub | SSH, mail, FTP, web and more |
 | **Active bans after a reboot** | Restored | Restored | Restored | Restored | Only permanent ones |
 | **Ban notifications** | Email, ntfy, Discord, Slack, Telegram, Gotify, webhook | Email and many more | Webhook | Slack, email and more | No |
 | **Runs on** | Linux with nftables and systemd | Linux, BSD, macOS | Linux with systemd | Linux, FreeBSD, Windows, Kubernetes | Linux, BSD, macOS |
@@ -185,6 +185,11 @@ filter = "nginx"
 | `nginx-proxy-manager` | `file`: the log of a proxy host | Failed logins for an access list |
 | `postfix` | `service = "postfix"` (Debian: `"postfix@-"`) | Failed SMTP logins |
 | `dovecot` | `service = "dovecot"` | Failed IMAP, POP3 and ManageSieve logins |
+| `haproxy` | `service`, `file` or `container` | Failed passwords HAProxy asks for itself |
+| `mariadb` | `service = "mariadb"`, with its audit plugin | Failed database logins |
+| `postgresql` | `file` or `container`, text or JSON | Failed database logins |
+| `asterisk` | `service = "asterisk"`, with its security log | Failed phone and manager logins |
+| `dropbear` | `service = "dropbear"` | Failed SSH logins |
 | `exim` | `file`: the main log | Failed SMTP logins |
 | `roundcube` | `file`: `userlogins.log`, once turned on | Failed webmail logins |
 | `vsftpd`, `proftpd` | `file` or `service` | Failed FTP logins |
@@ -334,6 +339,7 @@ line = 'login ok for "bob" from 203.0.113.9'
 | `<TOKEN>` | One word the program itself writes: letters, digits and `. _ : / + = -` |
 | `<SPACE>` | One or more spaces |
 | `<QUOTED>` | Anything between quotes, if the program writes a quote inside it as `\"` or `\x22`. One of your examples has to show that it does |
+| `<PLAIN>` | Anything except a double quote |
 | `<TEXT>` | Anything. **Use it for whatever a visitor can choose**, like a username |
 
 **For a choice of words,** make a list with a name in capital letters. Here
@@ -345,6 +351,12 @@ match = ['<IP> was refused <PAGE>']
 [lists]
 PAGE = ["/admin", "/setup"]
 ```
+
+**If your program puts usernames in its log without cleaning them,** a line
+break in a username starts a new line, and anyone can write that line. Let the
+program log to syslog, add `syslog = true` to the filter, and watch the
+service. VortexWall then reads only what was sent to syslog, where a message
+always stays in one piece.
 
 **If your program logs JSON,** name the fields instead. Everything in one
 `[[match]]` has to fit:
