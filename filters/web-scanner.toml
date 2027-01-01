@@ -1,0 +1,50 @@
+# Bots that try the addresses of files and login pages you don't have. Only
+# requests your server refused count, so whatever you do run is left alone.
+# 401 isn't in the list, because that's how every password prompt starts.
+description = "Bots probing a website: refused requests for /.env, /wp-login.php and the like"
+
+match = [
+  '<IP> - <TEXT> [<TOKEN> <TOKEN>] "<TOKEN> <PROBE><TEXT>" <REFUSED> <TEXT>',
+  '<IP> - <TEXT> [<TOKEN> <TOKEN>] "<TOKEN> /<TOKEN><PROBE><TEXT>" <REFUSED> <TEXT>',
+  # Apache's vhost_combined format.
+  '<TOKEN> <IP> - <TEXT> [<TOKEN> <TOKEN>] "<TOKEN> <PROBE><TEXT>" <REFUSED> <TEXT>',
+  '<TOKEN> <IP> - <TEXT> [<TOKEN> <TOKEN>] "<TOKEN> /<TOKEN><PROBE><TEXT>" <REFUSED> <TEXT>',
+]
+
+[lists]
+REFUSED = ["400", "403", "404", "410", "444"]
+PROBE = [
+  "/.env", "/.git/", "/.svn/", "/.hg/",
+  "/.aws/", "/.ssh/", "/.kube/", "/.docker/",
+  "/.vscode/", "/.htpasswd", "/.npmrc", "/.netrc",
+  "/.bash_history", "/.DS_Store", "/wp-login.php", "/wp-admin/",
+  "/wp-config", "/wp-includes/wlwmanifest.xml", "/xmlrpc.php", "/phpmyadmin/",
+  "/phpMyAdmin/", "/pma/", "/adminer.php", "/phpinfo.php",
+  "/eval-stdin.php", "/vendor/phpunit/", "/shell.php", "/actuator/",
+  "/_ignition/", "/telescope/requests", "/solr/admin/", "/manager/html",
+  "/geoserver/web", "/console/login/LoginForm.jsp", "/cgi-bin/.", "/cgi-bin/luci",
+  "/boaform/", "/GponForm/", "/HNAP1", "/SDK/webLanguage",
+  "/etc/passwd", "/backup.sql", "/dump.sql", "/database.sql",
+]
+
+[[example]]
+line = '''203.0.113.9 - - [01/Jan/2027:03:22:26 +0000] "GET /.env HTTP/1.1" 404 153 "-" "Mozilla/5.0"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''203.0.113.9 - - [01/Jan/2027:03:22:26 +0000] "GET /blog/wp-login.php HTTP/1.1" 404 153 "-" "Mozilla/5.0"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''example.com:443 203.0.113.9 - - [01/Jan/2027:03:22:26 +0000] "GET /.git/config HTTP/1.1" 403 153 "-" "Mozilla/5.0"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''example.com:443 203.0.113.9 - - [01/Jan/2027:03:22:26 +0000] "GET /app/.env HTTP/1.1" 404 153 "-" "Mozilla/5.0"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''203.0.113.9 - - [01/Jan/2027:03:22:26 +0000] "GET /wp-login.php HTTP/1.1" 200 153 "-" "Mozilla/5.0"'''
+
+[[example]]
+line = '''203.0.113.9 - - [01/Jan/2027:03:22:26 +0000] "GET /favicon.ico HTTP/1.1" 404 153 "-" "Mozilla/5.0"'''

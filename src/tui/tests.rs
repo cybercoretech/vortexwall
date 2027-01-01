@@ -117,7 +117,7 @@ fn column(line: &str, what: &str) -> usize {
 fn the_key_bar_sits_at_the_bottom_in_line_with_the_cards() {
     for size in SIZES {
         let mut app = app();
-        for key in ['1', '2', '3', '4'] {
+        for key in ['1', '2', '3', '4', '5'] {
             press(&mut app, KeyCode::Char(key));
             let lines = screen(&app, size);
             let bottom = lines.len() - 1;
@@ -199,7 +199,7 @@ fn nothing_breaks_at_any_size() {
         let mut app = app_with("threshold = 15\nblocklists = [\"spamhaus-drop\"]", private);
         for width in [1, 2, 59, 60, 61, 73, 74, 89, 90, 91, 130] {
             for height in [1, 2, 15, 16, 17, 20, 23, 24, 25, 30, 31, 45] {
-                for key in ['1', '2', 'u', '3', '?', '4', 'p'] {
+                for key in ['1', '2', 'u', '3', '?', '4', '5', 'p'] {
                     press(&mut app, KeyCode::Char(key));
                     screen(&app, (width, height));
                     press(&mut app, KeyCode::Esc);
@@ -350,4 +350,43 @@ fn each_log_shows_its_own_limit() {
     // That ban came from sshd, which has the general limits.
     let all = screen(&app, (100, 30)).join("\n");
     assert!(all.contains("next ban would last 4h"), "{all}");
+}
+
+#[test]
+fn filters_shows_what_is_used_and_how_to_add_the_rest() {
+    let toml = "[[watch]]\nservice = 'sshd'\n[[watch]]\nfile = '/srv/app.log'\nfilter = 'squid'";
+    let mut app = app_with(toml, None);
+    press(&mut app, KeyCode::Char('5'));
+    let lines = screen(&app, (100, 30));
+    let row = |name: &str| {
+        let found = lines.iter().find(|l| l.contains(&format!(" {name} ")));
+        found.unwrap_or_else(|| panic!("no {name}")).clone()
+    };
+    assert!(row("sshd").contains(" on "), "{}", row("sshd"));
+    assert!(row("squid").contains(" on "), "{}", row("squid"));
+    assert!(!row("apache").contains(" on "), "{}", row("apache"));
+    // The filters in use come first, and say what they watch.
+    assert!(lines.join("\n").contains("Watching sshd"), "{lines:?}");
+    press(&mut app, KeyCode::Down);
+    assert!(screen(&app, (100, 30))
+        .join("\n")
+        .contains("Watching /srv/app.log"));
+    // To the last one, on a screen too small for all of them.
+    for _ in 0..50 {
+        press(&mut app, KeyCode::Down);
+    }
+    let all = screen(&app, (80, 24)).join("\n");
+    assert!(all.contains("filter = \"wordpress\""), "{all}");
+    assert!(all.contains("[[watch]]"), "{all}");
+}
+
+#[test]
+fn two_filters_on_one_log_are_told_apart() {
+    let toml = "[[watch]]\nfile = '/srv/access.log'\nfilter = 'nginx'\n\
+                [[watch]]\nfile = '/srv/access.log'\nfilter = 'web-scanner'\nban_secs = 60";
+    let app = app_with(toml, None);
+    assert_eq!(app.cfg.label(0), "/srv/access.log (nginx)");
+    assert_eq!(app.ban_secs(&app.cfg.label(1)), 60);
+    assert_eq!(app.ban_secs(&app.cfg.label(0)), 3600);
+    assert_eq!(app_with("", None).cfg.label(0), "sshd");
 }

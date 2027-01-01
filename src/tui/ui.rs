@@ -8,7 +8,7 @@ use jiff::{tz::TimeZone, Timestamp};
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Padding, Paragraph};
+use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
 use ratatui::Frame;
 
 const MIN: (u16, u16) = (60, 16);
@@ -105,6 +105,7 @@ fn draw_with(frame: &mut Frame, app: &App, t: &Theme) {
         Tab::Bans => draw_bans(frame, app, t, body),
         Tab::Replay => draw_replay(frame, app, t, body),
         Tab::Health => draw_health(frame, app, t, body),
+        Tab::Filters => draw_filters(frame, app, t, body),
     }
     draw_footer(frame, app, t, footer);
     if let Some(dialog) = app.dialog {
@@ -153,7 +154,12 @@ fn draw_header(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
         } else {
             t.muted()
         };
-        spans.push(Span::styled(format!(" {} {name} ", i + 1), style));
+        // On a narrow screen only the open one has room for its name.
+        let name = match inner.width >= 65 || *tab == app.tab {
+            true => format!(" {} {name} ", i + 1),
+            false => format!(" {} ", i + 1),
+        };
+        spans.push(Span::styled(name, style));
     }
     text(frame, left, [Line::from(spans)]);
     text(frame, right, [Line::styled(badge, t.badge(color))]);
@@ -175,7 +181,8 @@ fn draw_footer(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
         None => ("p", "pause"),
     };
     let mut keys = match app.tab {
-        Tab::Live | Tab::Health => vec![("1-4", "screens"), pause],
+        Tab::Live | Tab::Health => vec![("1-5", "screens"), pause],
+        Tab::Filters => vec![("↑↓", "choose")],
         Tab::Bans => vec![("↑↓", "choose"), ("u", "unban"), pause],
         Tab::Replay => vec![("↑↓", "choose"), ("←→", "change"), ("r", "reset")],
     };
@@ -866,7 +873,7 @@ fn draw_health(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
     );
     let logs = app.cfg.watch.iter().enumerate().map(|(i, watch)| {
         // The end of a path says more than its start.
-        let source = watch.source();
+        let source = app.cfg.label(i);
         let skip = source.chars().count().saturating_sub(wide - 2);
         let source: String = source.chars().skip(skip).collect();
         let limits = app.cfg.limits(i);
@@ -883,6 +890,63 @@ fn draw_health(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
         .chain(logs)
         .collect();
     text(frame, inner, lines);
+}
+
+// --- Filters --------------------------------------------------------------
+
+fn draw_filters(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
+    let Some(chosen) = app.filters.get(app.filter) else {
+        return;
+    };
+    let rows = [Constraint::Min(4), Constraint::Length(9)];
+    let [top, bottom] = Layout::vertical(rows).areas(area);
+    let on = app.filters.iter().filter(|f| !f.logs.is_empty()).count();
+    let title = format!("Filters ({on} of {} on)", app.filters.len());
+    let inner = card(frame, t, &title, top);
+    let room = inner.height as usize;
+    let first = (app.filter + 1).saturating_sub(room);
+    let width = inner.width as usize;
+    let list = app.filters.iter().enumerate().skip(first).take(room);
+    let lines: Vec<Line> = list
+        .map(|(i, filter)| {
+            let (name, what) = (&filter.choice.name, &filter.choice.description);
+            let mark = if filter.logs.is_empty() { "" } else { " on " };
+            if i == app.filter {
+                let row = format!("{mark:<6}{name:<16}{what}");
+                return Line::styled(format!("{row:<width$}"), t.picked());
+            }
+            let badge = match mark {
+                "" => Span::raw("    "),
+                _ => Span::styled(mark, t.badge(t.good)),
+            };
+            Line::from(vec![
+                badge,
+                Span::raw(format!("  {name:<16}")),
+                Span::styled(what.as_str(), t.muted()),
+            ])
+        })
+        .collect();
+    text(frame, inner, lines);
+
+    let inner = card(frame, t, &chosen.choice.name, bottom);
+    let mut lines = vec![Line::raw(chosen.choice.description.as_str())];
+    if chosen.logs.is_empty() {
+        let how = "To use it, add this to config.toml with the path or name of your own log:";
+        lines.push(Line::styled(how, t.muted()));
+        let block = chosen.choice.block();
+        let block = block
+            .lines()
+            .map(|l| Line::styled(l.to_string(), t.strong()));
+        lines.extend(block);
+        lines.push(Line::styled(
+            "Then: vortexwall --check. What each app needs: docs/apps.md",
+            t.muted(),
+        ));
+    } else {
+        lines.push(Line::raw(format!("Watching {}", chosen.logs.join(", "))));
+    }
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    frame.render_widget(paragraph, inner);
 }
 
 // --- Dialogs --------------------------------------------------------------
@@ -941,7 +1005,7 @@ fn draw_dialog(frame: &mut Frame, app: &App, t: &Theme, dialog: Dialog, area: Re
         }
         Dialog::Help => {
             let keys = [
-                ("1 2 3 4", "live, bans, replay, health"),
+                ("1 2 3 4 5", "live, bans, replay, health, filters"),
                 ("Tab", "next screen"),
                 ("↑ ↓", "choose a row (j and k too)"),
                 ("← →", "change a setting in Replay"),

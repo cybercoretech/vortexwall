@@ -1,0 +1,33 @@
+# The same as web-scanner.toml, for Traefik's access log.
+description = "Bots probing a website (Traefik)"
+format = "json"
+ip = "ClientHost"
+
+[[match]]
+DownstreamStatus = [400, 403, 404, 410, 444]
+RequestPath = ["<PROBE><TEXT>", "/<TOKEN><PROBE><TEXT>"]
+
+[lists]
+PROBE = [
+  "/.env", "/.git/", "/.svn/", "/.hg/",
+  "/.aws/", "/.ssh/", "/.kube/", "/.docker/",
+  "/.vscode/", "/.htpasswd", "/.npmrc", "/.netrc",
+  "/.bash_history", "/.DS_Store", "/wp-login.php", "/wp-admin/",
+  "/wp-config", "/wp-includes/wlwmanifest.xml", "/xmlrpc.php", "/phpmyadmin/",
+  "/phpMyAdmin/", "/pma/", "/adminer.php", "/phpinfo.php",
+  "/eval-stdin.php", "/vendor/phpunit/", "/shell.php", "/actuator/",
+  "/_ignition/", "/telescope/requests", "/solr/admin/", "/manager/html",
+  "/geoserver/web", "/console/login/LoginForm.jsp", "/cgi-bin/.", "/cgi-bin/luci",
+  "/boaform/", "/GponForm/", "/HNAP1", "/SDK/webLanguage",
+  "/etc/passwd", "/backup.sql", "/dump.sql", "/database.sql",
+]
+
+[[example]]
+line = '''{"ClientAddr":"203.0.113.9:43698","ClientHost":"203.0.113.9","DownstreamStatus":404,"RequestHost":"example.com","RequestMethod":"GET","RequestPath":"/.env","StartUTC":"2027-01-01T03:16:13.781187097Z"}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"ClientAddr":"203.0.113.9:43698","ClientHost":"203.0.113.9","DownstreamStatus":200,"RequestHost":"example.com","RequestMethod":"GET","RequestPath":"/wp-login.php","StartUTC":"2027-01-01T03:16:13.781187097Z"}'''
+
+[[example]]
+line = '''{"ClientAddr":"203.0.113.9:43698","ClientHost":"203.0.113.9","DownstreamStatus":404,"RequestHost":"example.com","RequestMethod":"GET","RequestPath":"/favicon.ico","StartUTC":"2027-01-01T03:16:13.781187097Z"}'''

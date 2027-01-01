@@ -301,3 +301,19 @@ fn times_are_read_like_fail2ban_writes_them() {
         assert_eq!(seconds(text), secs, "{text}");
     }
 }
+
+#[test]
+fn jails_for_probing_become_the_web_scanner_filter() {
+    let local = "[nginx-http-auth]\nenabled = true\nlogpath = /srv/error.log\n\
+                 [nginx-botsearch]\nenabled = true\nlogpath = /srv/error.log\nmaxretry = 2\n";
+    let etc = Etc::new("probing", &[("jail.conf", DEFAULTS), ("jail.local", local)]);
+    let (cfg, import) = etc.import();
+    let log = "/srv/access.log".to_string();
+    assert_eq!(
+        watched(&cfg),
+        vec![(log.clone(), "web-scanner"), (log, "nginx")]
+    );
+    assert!(import.skipped.is_empty());
+    let check = import.check.join("\n");
+    assert!(!check.contains("already watched"), "{check}");
+}

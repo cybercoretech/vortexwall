@@ -1,0 +1,34 @@
+# The same as web-scanner.toml, for Caddy's access log.
+description = "Bots probing a website (Caddy)"
+format = "json"
+ip = "request.client_ip"
+
+[[match]]
+msg = "handled request"
+status = [400, 403, 404, 410, 444]
+request.uri = ["<PROBE><TEXT>", "/<TOKEN><PROBE><TEXT>"]
+
+[lists]
+PROBE = [
+  "/.env", "/.git/", "/.svn/", "/.hg/",
+  "/.aws/", "/.ssh/", "/.kube/", "/.docker/",
+  "/.vscode/", "/.htpasswd", "/.npmrc", "/.netrc",
+  "/.bash_history", "/.DS_Store", "/wp-login.php", "/wp-admin/",
+  "/wp-config", "/wp-includes/wlwmanifest.xml", "/xmlrpc.php", "/phpmyadmin/",
+  "/phpMyAdmin/", "/pma/", "/adminer.php", "/phpinfo.php",
+  "/eval-stdin.php", "/vendor/phpunit/", "/shell.php", "/actuator/",
+  "/_ignition/", "/telescope/requests", "/solr/admin/", "/manager/html",
+  "/geoserver/web", "/console/login/LoginForm.jsp", "/cgi-bin/.", "/cgi-bin/luci",
+  "/boaform/", "/GponForm/", "/HNAP1", "/SDK/webLanguage",
+  "/etc/passwd", "/backup.sql", "/dump.sql", "/database.sql",
+]
+
+[[example]]
+line = '''{"level":"info","ts":1798773341.46,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"192.0.2.1","client_ip":"203.0.113.9","proto":"HTTP/1.1","method":"GET","host":"example.com","uri":"/.env"},"status":404}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"level":"info","ts":1798773341.46,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"192.0.2.1","client_ip":"203.0.113.9","proto":"HTTP/1.1","method":"GET","host":"example.com","uri":"/wp-login.php"},"status":200}'''
+
+[[example]]
+line = '''{"level":"info","ts":1798773341.46,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"192.0.2.1","client_ip":"203.0.113.9","proto":"HTTP/1.1","method":"GET","host":"example.com","uri":"/favicon.ico"},"status":404}'''

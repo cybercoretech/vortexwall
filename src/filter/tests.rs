@@ -58,7 +58,7 @@ fn a_dovecot_username_cannot_pose_as_the_address() {
 
 #[test]
 fn a_line_that_reads_two_ways_bans_nobody() {
-    let p = Pattern::new("<TEXT> rip=<IP> <TEXT>").unwrap();
+    let p = Pattern::new("<TEXT> rip=<IP> <TEXT>", &Lists::new()).unwrap();
     assert_eq!(p.address("a rip=6.6.6.6 b rip=203.0.113.9 c"), None);
     assert_eq!(p.address("a rip=203.0.113.9 c"), "203.0.113.9".parse().ok());
 }
@@ -252,5 +252,93 @@ fn every_built_in_filter_is_documented() {
     for BuiltIn { name, .. } in BUILT_IN {
         assert!(readme.contains(&format!("`{name}`")), "{name}");
         assert!(config.contains(name), "{name}");
+    }
+}
+
+#[test]
+fn a_list_of_words_stands_for_any_of_them() {
+    let load = |lists: &str, pattern: &str| {
+        let text = format!(
+            "description='d'\nmatch=['{pattern}']\n[lists]\n{lists}\n\
+             [[example]]\nline='203.0.113.9 asks /.env now'\nip='203.0.113.9'\n"
+        );
+        Filter::load("t", &text)
+    };
+    let filter = load("BAD = ['/.env', '/a+b']", "<IP> asks <BAD> now").unwrap();
+    let parse = |path: &str| filter.parse(&format!("203.0.113.9 asks {path} now"));
+    assert!(parse("/.env").is_some() && parse("/a+b").is_some());
+    assert!(parse("/xenv").is_none() && parse("/aab").is_none());
+    for (lists, pattern, want) in [
+        ("BAD = []", "<IP> asks <BAD> now", "BAD"),
+        ("BAD = ['']", "<IP> asks <BAD> now", "BAD"),
+        ("bad = ['/.env']", "<IP> asks <TEXT> now", "bad"),
+        ("TEXT = ['/.env']", "<IP> asks <TEXT> now", "TEXT"),
+        ("BAD = ['/.env']", "<IP> asks <OTHER> now", "OTHER"),
+    ] {
+        let err = load(lists, pattern).map(|_| ()).unwrap_err();
+        assert!(err.contains(want), "{lists}: {err}");
+    }
+}
+
+#[test]
+fn probing_counts_only_where_the_server_said_no() {
+    let filter = find("web-scanner", Path::new("/"), true).unwrap();
+    let asks = |path: &str, status: u16| {
+        let lines = [
+            format!(
+                r#"203.0.113.9 - - [01/Jan/2027:03:22:26 +0000] "GET {path} HTTP/1.1" {status} 1 "-" "-""#
+            ),
+            format!(
+                r#"example.com:443 203.0.113.9 - - [01/Jan/2027:03:22:26 +0000] "GET {path} HTTP/1.1" {status} 1 "-" "-""#
+            ),
+            format!(
+                r#"{{"msg":"handled request","status":{status},"request":{{"client_ip":"203.0.113.9","method":"GET","uri":"{path}"}}}}"#
+            ),
+            format!(
+                r#"{{"ClientHost":"203.0.113.9","DownstreamStatus":{status},"RequestPath":"{path}"}}"#
+            ),
+        ];
+        let found = lines.map(|line| filter.parse(&line).is_some());
+        assert!(found.iter().all(|f| *f == found[0]), "{path}: {found:?}");
+        found[0]
+    };
+    for path in [
+        "/.env",
+        "/.env.local",
+        "/app/.env",
+        "/.git/config",
+        "/wp-login.php",
+        "/blog/wp-login.php?x=1",
+        "/phpmyadmin/index.php",
+    ] {
+        assert!(asks(path, 404) && asks(path, 403), "{path}");
+        // Someone really runs this here.
+        assert!(!asks(path, 200) && !asks(path, 302), "{path}");
+    }
+    // Things browsers, feed readers and search engines ask for.
+    for path in [
+        "/",
+        "/favicon.ico",
+        "/robots.txt",
+        "/.well-known/security.txt",
+        "/apple-touch-icon.png",
+        "/feed",
+        "/environment",
+        "/search?q=/.env",
+        "/docs/wp-login",
+    ] {
+        assert!(!asks(path, 404), "{path}");
+    }
+}
+
+#[test]
+fn every_filter_can_be_listed_with_a_block_that_works() {
+    let all = catalog();
+    assert_eq!(all.len(), BUILT_IN.len() + 1, "and sshd");
+    for one in &all {
+        assert!(!one.description.contains("PROGRAM"), "{}", one.name);
+        let cfg: crate::config::AppConfig = toml::from_str(&one.block()).unwrap();
+        crate::config::validate(&cfg).unwrap();
+        assert_eq!(cfg.watch[0].filter, one.name);
     }
 }
