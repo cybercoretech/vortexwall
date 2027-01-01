@@ -15,6 +15,7 @@ mod nft;
 mod notify;
 mod reader;
 mod sandbox;
+mod scan;
 mod state;
 mod tui;
 
@@ -286,6 +287,7 @@ fn load_config(args: &Args, enforce: bool) -> io::Result<(config::AppConfig, Vec
         .iter_mut()
         .map(|watch| match watch.filter.as_str() {
             config::SSHD => Ok(Reader::Sshd),
+            config::PORT_SCAN => Ok(Reader::PortScan),
             name => {
                 let filter = filter::find(name, &filters_dir, enforce)?;
                 filter.restrict(watch)?;
@@ -301,6 +303,13 @@ fn load_config(args: &Args, enforce: bool) -> io::Result<(config::AppConfig, Vec
 fn limits(cfg: &config::AppConfig, watch: usize) -> String {
     let limits = cfg.limits(watch);
     let own = match cfg.watch.get(watch) {
+        Some(watch) if watch.alert_only => {
+            return format!(
+                "{} ports within {} is a message, never a ban",
+                limits.threshold,
+                state::duration(limits.window_secs)
+            );
+        }
         Some(watch) if watch.has_own_limits() => ", counted apart from the other logs",
         _ => "",
     };
@@ -317,6 +326,7 @@ fn check(args: &Args) -> io::Result<()> {
     for (index, reader) in readers.iter().enumerate() {
         let what = match reader {
             Reader::Sshd => "sshd: failed SSH logins",
+            Reader::PortScan => "blocked connections to many ports",
             Reader::Filter(filter) => &filter.description,
         };
         println!("[check] {}: {what}", cfg.label(index));
@@ -406,6 +416,7 @@ fn check_json(args: &Args) -> Result<Value, String> {
             "threshold": limits.threshold,
             "window_secs": limits.window_secs,
             "ban_secs": limits.ban_secs,
+            "alert_only": watch.alert_only,
         })
     });
     let lists = cfg.blocklists.iter().map(|name| {
@@ -610,6 +621,12 @@ async fn run_daemon(args: Args) -> io::Result<()> {
                 "[limit] {net} not banned: already {} bans this minute (max_bans_per_minute)",
                 cfg.max_bans_per_minute
             ),
+            Some(Action::Scanned(net)) => {
+                let limits = cfg.limits(watch);
+                let window = state::duration(limits.window_secs);
+                println!("[scan] {net} tried {} ports within {window}", limits.threshold);
+                notify::record_scan(&net, cfg.label(watch), now);
+            }
             Some(Action::Ban(mut decision)) => {
                 decision.source = cfg.label(watch);
                 let length = state::duration(decision.secs);

@@ -7,10 +7,12 @@ use crate::lifts::Lift;
 use crate::net::Net;
 use crate::state::{Record, State};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 
 const DAY: u64 = 86_400;
+/// A scan that goes on isn't reported again for this long, in seconds.
+const SCAN_QUIET: u64 = 3600;
 
 #[derive(Debug)]
 pub struct Ban {
@@ -31,6 +33,8 @@ pub enum Action {
     Throttled(Net),
     /// A loopback or private address failed to log in.
     Protected(IpAddr),
+    /// Tried many ports, but may not be banned for it.
+    Scanned(Net),
 }
 
 /// What one log line says, once read.
@@ -42,6 +46,8 @@ pub enum Seen {
     Ssh(AuthEvent),
     /// One failed login on any other service.
     Failed(IpAddr),
+    /// The firewall refused a connection to this port.
+    Probe { ip: IpAddr, port: u16 },
 }
 
 /// Read one line from sshd.
@@ -83,6 +89,8 @@ pub struct Engine {
     counter_of: Vec<usize>,
     state: State,
     recent_bans: VecDeque<u64>,
+    /// Scans that were reported, and when.
+    scans: HashMap<Net, u64>,
 }
 
 impl Engine {
@@ -107,6 +115,7 @@ impl Engine {
             cfg,
             state,
             recent_bans: VecDeque::new(),
+            scans: HashMap::new(),
         }
     }
 
@@ -130,16 +139,17 @@ impl Engine {
         counter.map_or(0, |c| c.failures.failures(net))
     }
 
-    /// Every address with failures inside a window.
+    /// Every address with failures inside a window, if it can be banned.
     pub fn standing(&self) -> impl Iterator<Item = Standing> + '_ {
-        self.counters.iter().enumerate().flat_map(|(counter, c)| {
+        let all = self.counters.iter().enumerate().flat_map(|(counter, c)| {
             c.failures.standing().map(move |(net, failures)| Standing {
                 net,
                 counter,
                 failures,
                 threshold: c.limits.threshold,
             })
-        })
+        });
+        all.filter(|s| !detector::is_never_bannable(&s.net.first()))
     }
 
     /// The range an address is counted and banned as.
@@ -170,7 +180,55 @@ impl Engine {
                 };
                 self.count(watch, &event, line, now)
             }
+            Seen::Probe { ip, port } => {
+                // A notice counts once per address and port, so this counts
+                // how many different ports were tried.
+                let event = AuthEvent {
+                    ip: *ip,
+                    port: *port,
+                    kind: Kind::Notice,
+                };
+                if self.may_be_banned_for_scanning(watch, ip, now) {
+                    self.count(watch, &event, line, now)
+                } else {
+                    self.count_scan(watch, &event, line, now)
+                }
+            }
         }
+    }
+
+    fn may_be_banned_for_scanning(&self, watch: usize, ip: &IpAddr, now: u64) -> bool {
+        let alert_only = self.cfg.watch.get(watch).is_some_and(|w| w.alert_only);
+        !alert_only && !detector::is_never_bannable(ip) && !self.is_trusted(&self.block(*ip), now)
+    }
+
+    /// Like `count`, for an address that is only worth a message.
+    fn count_scan(
+        &mut self,
+        watch: usize,
+        event: &AuthEvent,
+        line: &str,
+        now: u64,
+    ) -> Option<Action> {
+        if self.cfg.allowlist.iter().any(|net| net.contains(&event.ip)) {
+            return None;
+        }
+        let block = self.block(event.ip);
+        let index = self.counter(watch);
+        let counter = self.counters.get_mut(index)?;
+        counter.failures.record(block, event, line, now)?;
+        counter.failures.forget(&block);
+
+        let reported = self.scans.get(&block);
+        if reported.is_some_and(|at| at + SCAN_QUIET > now) {
+            return None;
+        }
+        // Source addresses can be made up, so there could be any number.
+        if self.scans.len() >= self.cfg.max_tracked {
+            return None;
+        }
+        self.scans.insert(block, now);
+        Some(Action::Scanned(block))
     }
 
     /// Whoever logged in recently.
@@ -334,6 +392,7 @@ impl Engine {
         for counter in &mut self.counters {
             counter.failures.prune(now);
         }
+        self.scans.retain(|_, at| *at + SCAN_QUIET > now);
         let (reset, trust) = (
             self.cfg.ban_reset_days * DAY,
             self.cfg.trust_login_days * DAY,

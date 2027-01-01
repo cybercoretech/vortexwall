@@ -845,7 +845,10 @@ fn draw_filters(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
     let inner = card(frame, t, &chosen.choice.name, bottom);
     let mut lines = vec![Line::raw(chosen.choice.description.as_str())];
     if chosen.logs.is_empty() {
-        let how = "To use it, add this to config.toml with the path or name of your own log:";
+        let how = match chosen.choice.source {
+            "" => "To use it, add this to config.toml:",
+            _ => "To use it, add this to config.toml with the path or name of your own log:",
+        };
         lines.push(Line::styled(how, t.muted()));
         let block = chosen.choice.block();
         let block = block

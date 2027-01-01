@@ -34,6 +34,12 @@ blocklists = []
 [[watch]]
 service = "sshd"    # systemd unit whose journal is watched ("ssh" on Debian/Ubuntu)
 
+# Port scans, from what ufw refused: bans strangers, and only reports devices on
+# your own network. It counts different ports, by default 5 within 60 seconds.
+# [[watch]]
+# filter = "port-scan"
+# alert_only = true   # optional: never ban, only report
+
 # More logs to watch, as a service, a file or a container. Built-in filters:
 # apache, asterisk, authelia, authentik, caddy, dovecot, dropbear, exim,
 # forgejo, gitea, gitlab, grafana, haproxy, home-assistant, immich, jellyfin,

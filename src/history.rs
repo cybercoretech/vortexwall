@@ -206,7 +206,7 @@ pub fn replay(cfg: &AppConfig, entries: &[Entry], since: u64) -> Outcome {
             Seen::Ssh(event) => {
                 failed.insert(engine.block(event.ip));
             }
-            Seen::Failed(ip) => {
+            Seen::Failed(ip) | Seen::Probe { ip, .. } => {
                 failed.insert(engine.block(ip));
             }
         }
@@ -265,7 +265,8 @@ pub fn logins(cfg: &AppConfig, entries: &[Entry], since: u64) -> Vec<Login> {
     }
     for entry in recent {
         let ip = match entry.seen {
-            Seen::Login(_) => continue,
+            // Blocked connections say nothing about how well someone logs in.
+            Seen::Login(_) | Seen::Probe { .. } => continue,
             Seen::Ssh(event) => event.ip,
             Seen::Failed(ip) => ip,
         };

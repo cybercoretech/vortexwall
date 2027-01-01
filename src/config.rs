@@ -51,6 +51,9 @@ pub struct WatchConfig {
     /// Set by a filter that may only read syslog entries.
     #[serde(skip)]
     pub syslog_only: bool,
+    /// Port scans only: send a message, never ban.
+    #[serde(default)]
+    pub alert_only: bool,
 }
 
 /// What it takes to be banned, and for how long the first time.
@@ -63,7 +66,14 @@ pub struct Limits {
 
 impl WatchConfig {
     pub fn has_own_limits(&self) -> bool {
-        self.threshold.is_some() || self.window_secs.is_some() || self.ban_secs.is_some()
+        self.is_port_scan()
+            || self.threshold.is_some()
+            || self.window_secs.is_some()
+            || self.ban_secs.is_some()
+    }
+
+    pub fn is_port_scan(&self) -> bool {
+        self.filter == PORT_SCAN
     }
 
     /// For messages: the unit, container or file being watched.
@@ -71,6 +81,7 @@ impl WatchConfig {
         match (&self.service, &self.container, &self.file) {
             (Some(name), _, _) | (None, Some(name), _) => name.clone(),
             (None, None, Some(file)) => file.display().to_string(),
+            (None, None, None) if self.is_port_scan() => "kernel log".to_string(),
             (None, None, None) => String::new(),
         }
     }
@@ -81,6 +92,8 @@ impl WatchConfig {
             // Any user can write a CONTAINER_NAME to the journal. Docker and
             // Podman do it as root, and nobody can fake the _UID.
             Some(name) => vec!["_UID=0".to_string(), format!("CONTAINER_NAME={name}")],
+            // Set by the journal itself: no program can write as the kernel.
+            None if self.is_port_scan() => vec!["_TRANSPORT=kernel".to_string()],
             None => {
                 let mut entries = vec!["-u".to_string(), self.source()];
                 if self.syslog_only {
@@ -99,6 +112,13 @@ fn default_filter() -> String {
 
 /// The filter built into `detector`, for sshd's journal.
 pub const SSHD: &str = "sshd";
+
+/// The filter built into `scan`, for the kernel's log.
+pub const PORT_SCAN: &str = "port-scan";
+/// Different ports within `SCAN_WINDOW_SECS`. ufw logs about ten blocked
+/// packets in one go and then three a minute, so this has to stay below ten.
+const SCAN_THRESHOLD: usize = 5;
+const SCAN_WINDOW_SECS: u64 = 60;
 
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
@@ -178,12 +198,18 @@ impl AppConfig {
 
     /// The limits for one `[[watch]]`.
     pub fn limits(&self, watch: usize) -> Limits {
-        let general = self.general_limits();
-        self.watch.get(watch).map_or(general, |own| Limits {
-            threshold: own.threshold.unwrap_or(general.threshold),
-            window_secs: own.window_secs.unwrap_or(general.window_secs),
-            ban_secs: own.ban_secs.unwrap_or(general.ban_secs),
-        })
+        let mut limits = self.general_limits();
+        let Some(own) = self.watch.get(watch) else {
+            return limits;
+        };
+        if own.is_port_scan() {
+            (limits.threshold, limits.window_secs) = (SCAN_THRESHOLD, SCAN_WINDOW_SECS);
+        }
+        Limits {
+            threshold: own.threshold.unwrap_or(limits.threshold),
+            window_secs: own.window_secs.unwrap_or(limits.window_secs),
+            ban_secs: own.ban_secs.unwrap_or(limits.ban_secs),
+        }
     }
 }
 
@@ -268,6 +294,20 @@ fn validate_limits(limits: &Limits, growth: &[u32]) -> Result<(), String> {
 }
 
 fn validate_watch(watch: &WatchConfig) -> Result<(), String> {
+    if watch.is_port_scan() {
+        let source = (&watch.service, &watch.file, &watch.container);
+        return match source {
+            (None, None, None) => Ok(()),
+            _ => Err(
+                "the port-scan filter always reads the kernel's log: leave out service, \
+                 container and file"
+                    .to_string(),
+            ),
+        };
+    }
+    if watch.alert_only {
+        return Err("alert_only only goes with filter = \"port-scan\"".to_string());
+    }
     if let Some(name) = &watch.container {
         if watch.service.is_some() || watch.file.is_some() {
             return Err("each [[watch]] takes one of service, container and file".to_string());
@@ -416,6 +456,34 @@ mod tests {
         assert_eq!(limits(0), (4, 600, 60));
         assert_eq!(limits(1), (20, 600, 60));
         assert!(!cfg.watch[0].has_own_limits() && cfg.watch[1].has_own_limits());
+    }
+
+    #[test]
+    fn port_scans_have_limits_of_their_own() {
+        let cfg: AppConfig = toml::from_str(
+            "threshold = 50\nwindow_secs = 9000\n[[watch]]\nfilter = 'port-scan'\n\
+             [[watch]]\nfilter = 'port-scan'\nthreshold = 8",
+        )
+        .unwrap();
+        assert_eq!(validate(&cfg), Ok(()));
+        assert!(cfg.watch[0].has_own_limits());
+        let first = cfg.limits(0);
+        assert_eq!((first.threshold, first.window_secs), (5, 60));
+        assert_eq!(cfg.limits(1).threshold, 8);
+        // Only the kernel can write these, unlike a unit or a name.
+        assert_eq!(cfg.watch[0].journal(), ["_TRANSPORT=kernel"]);
+    }
+
+    #[test]
+    fn port_scan_settings_that_make_no_sense_are_refused() {
+        for bad in [
+            "[[watch]]\nfilter = 'port-scan'\nservice = 'ufw'",
+            "[[watch]]\nfilter = 'port-scan'\nfile = '/var/log/ufw.log'",
+            "[[watch]]\nservice = 'sshd'\nalert_only = true",
+        ] {
+            let err = validate(&toml::from_str(bad).unwrap()).unwrap_err();
+            assert!(err.contains("port-scan"), "{bad}: {err}");
+        }
     }
 
     #[test]

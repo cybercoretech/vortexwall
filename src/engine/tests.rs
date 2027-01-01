@@ -359,3 +359,96 @@ fn a_ban_clears_every_count_and_repeats_are_remembered_across_logs() {
         other => panic!("{other:?}"),
     }
 }
+
+const SCAN: &str = "[[watch]]\nservice = \"sshd\"\n[[watch]]\nfilter = \"port-scan\"";
+
+/// One blocked connection to each of these ports; what the last one caused.
+fn knock(engine: &mut Engine, ip: &str, ports: &[u16], now: u64) -> Option<Action> {
+    let ip = ip.parse().unwrap();
+    let mut last = None;
+    for port in ports {
+        last = engine.take(1, &Seen::Probe { ip, port: *port }, "a blocked packet", now);
+    }
+    last
+}
+
+#[test]
+fn trying_many_ports_is_a_ban() {
+    let mut e = engine(SCAN);
+    assert!(knock(&mut e, BAD, &[21, 22, 23, 80], NOW).is_none());
+    let Some(Action::Ban(ban)) = knock(&mut e, BAD, &[443], NOW) else {
+        panic!("no ban");
+    };
+    assert_eq!((ban.net.to_string(), ban.secs), (BAD.to_string(), 3600));
+    assert_eq!(ban.evidence.len(), 5);
+}
+
+#[test]
+fn the_same_port_over_and_over_is_not_a_scan() {
+    let mut e = engine(SCAN);
+    assert!(knock(&mut e, BAD, &[443; 50], NOW).is_none());
+    // Nor are a few ports now and then.
+    for i in 0..20 {
+        let port = 1000 + i as u16;
+        assert!(knock(&mut e, BAD, &[port], NOW + i * 61).is_none());
+    }
+}
+
+#[test]
+fn blocked_ports_do_not_add_up_with_failed_logins() {
+    let mut e = engine(SCAN);
+    knock(&mut e, BAD, &[1, 2, 3, 4], NOW);
+    assert!(e.handle(&failed(BAD, 9), NOW).is_none());
+}
+
+#[test]
+fn a_scan_from_the_own_network_is_reported_but_never_banned() {
+    for home in ["192.168.88.10", "100.64.1.2", "fd00::5"] {
+        let mut e = engine(SCAN);
+        let found = knock(&mut e, home, &[1, 2, 3, 7, 9], NOW);
+        assert!(matches!(found, Some(Action::Scanned(_))), "{home}");
+    }
+}
+
+#[test]
+fn a_scan_that_goes_on_is_reported_once_an_hour() {
+    let mut e = engine(SCAN);
+    let home = "192.168.88.10";
+    let mut reports = 0;
+    for i in 0..3600u64 {
+        let found = knock(&mut e, home, &[i as u16], NOW + i);
+        reports += usize::from(found.is_some());
+        e.prune(NOW + i);
+    }
+    assert_eq!(reports, 1);
+    let later = knock(&mut e, home, &[1, 2, 3, 4, 5], NOW + 2 * 3600);
+    assert!(matches!(later, Some(Action::Scanned(_))));
+}
+
+#[test]
+fn known_addresses_and_alert_only_are_reported_not_banned() {
+    let ports = [1, 2, 3, 4, 5];
+    let mut e = engine(SCAN);
+    e.learn_login(BAD.parse().unwrap(), NOW - DAY);
+    let found = knock(&mut e, BAD, &ports, NOW);
+    assert!(matches!(found, Some(Action::Scanned(_))));
+
+    let mut e = engine(&format!("{SCAN}\nalert_only = true"));
+    let found = knock(&mut e, BAD, &ports, NOW);
+    assert!(matches!(found, Some(Action::Scanned(_))));
+}
+
+#[test]
+fn the_allowlist_silences_scan_reports() {
+    let mut e = engine(&format!("allowlist = [\"192.168.88.10\"]\n{SCAN}"));
+    assert!(knock(&mut e, "192.168.88.10", &[1, 2, 3, 4, 5, 6], NOW).is_none());
+}
+
+#[test]
+fn an_address_that_can_not_be_banned_is_not_close_to_a_ban() {
+    let mut e = engine(SCAN);
+    knock(&mut e, "192.168.88.10", &[1, 2, 3], NOW);
+    knock(&mut e, BAD, &[1, 2, 3], NOW);
+    let near: Vec<String> = e.standing().map(|s| s.net.to_string()).collect();
+    assert_eq!(near, [BAD]);
+}
