@@ -21,6 +21,13 @@ esac
 fail() { echo "FAIL: $*" >&2; exit 1; }
 runs() { systemctl is-active --quiet "$1"; }
 pid() { systemctl show -P MainPID vortexwall-enforce; }
+# Like grep, but reads everything first: a program whose reader stops early
+# fails with a broken pipe.
+search() {
+    local text
+    text=$(cat)
+    grep "$@" <<<"$text"
+}
 
 "${install[@]}"
 vortexwall --version
@@ -52,7 +59,7 @@ if [ -d /run/systemd/system ]; then
     sleep 2
     runs vortexwall-enforce || fail "stopped by an upgrade"
     [ "$before" != "$(pid)" ] || fail "still the old version after an upgrade"
-    vortexwall --bans | grep -qF 203.0.113.9 || fail "an upgrade lifted a ban"
+    vortexwall --bans | search -qF 203.0.113.9 || fail "an upgrade lifted a ban"
     echo "ok: upgraded"
 fi
 

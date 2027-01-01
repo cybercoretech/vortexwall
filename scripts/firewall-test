@@ -28,6 +28,13 @@ fail() {
     exit 1
 }
 pass() { echo "ok: $1"; }
+# Like grep, but reads everything first: a program whose reader stops early
+# fails with a broken pipe.
+search() {
+    local text
+    text=$(cat)
+    grep "$@" <<<"$text"
+}
 bans() { "$bin" --bans; }
 # Wait up to 5 seconds for a line in the daemon's log.
 logged() {
@@ -138,11 +145,11 @@ logged "[BANNED] 203.0.113.9 for 1h"
     fail "wiped table not rebuilt, got: $(bans)"
 pass "a wiped table is rebuilt with its bans"
 
-"$bin" --why 203.0.113.9 | grep -q 'Failed password for root from 203.0.113.9' ||
+"$bin" --why 203.0.113.9 | search -q 'Failed password for root from 203.0.113.9' ||
     fail "--why doesn't show the log lines"
 pass "--why shows the log lines"
 
-"$bin" --unban 2001:db8:1:2::1234 | grep -q '2001:db8:1:2::/64 removed' || fail "unban missed the /64"
+"$bin" --unban 2001:db8:1:2::1234 | search -q '2001:db8:1:2::/64 removed' || fail "unban missed the /64"
 pass "unbanning one address lifts the block it is in"
 
 kill "$daemon"
@@ -274,7 +281,7 @@ reaches || fail "ping should work before the blocklist"
 start
 logged "[blocklists] blocking 3 listed"
 reaches && fail "a listed address still got through"
-bans | grep -q 192.0.2.1 && fail "listed addresses mixed up with bans"
+bans | search -q 192.0.2.1 && fail "listed addresses mixed up with bans"
 pass "listed addresses are dropped"
 
 order=$(nft list chain inet vortexwall drop_blackholed | grep -oE '@(blackhole|allowed4|blocklist4) (drop|accept)' | tr '\n' ' ')
@@ -302,7 +309,7 @@ grep -qF "[BANNED] 198.51.100.32" "$work/log" && fail "banned for a page that ex
 grep -qE '"net":"198.51.100.21","secs":3600,"source":".*access.log \(nginx\)","times":1' "$work/events/bans.jsonl" ||
     fail "no event for the notifier: $(cat "$work/events/bans.jsonl")"
 grep -q 'bob' "$work/events/bans.jsonl" && fail "log text in an event"
-bans | grep -qE '6\.6\.6\.6|198\.51\.100\.99' && fail "banned a forged address"
+bans | search -qE '6\.6\.6\.6|198\.51\.100\.99' && fail "banned a forged address"
 pass "log files are watched with built-in and custom filters"
 
 # A log with its own limits: 2 failures are enough, for 2 minutes.
@@ -361,10 +368,10 @@ pass "a file of your own works as a blocklist"
 
 vw() { "$bin" --config "$work/config.toml" "$@" 2>&1 || true; }
 reaches || fail "ping should work before blocking by hand"
-vw --block 192.0.2.1 --note "test" | grep -q "blocked for good" || fail "--block failed"
+vw --block 192.0.2.1 --note "test" | search -q "blocked for good" || fail "--block failed"
 reaches && fail "--block didn't take effect at once"
-vw --why 192.0.2.1 | grep -q "blocked for good: .* test" || fail "--why doesn't know it is blocked by hand"
-vw --why 198.51.100.77 | grep -q "on the list .*mine.txt" || fail "--why doesn't name the list"
+vw --why 192.0.2.1 | search -q "blocked for good: .* test" || fail "--why doesn't know it is blocked by hand"
+vw --why 198.51.100.77 | search -q "on the list .*mine.txt" || fail "--why doesn't name the list"
 "$bin" --why 192.0.2.1 --json --config "$work/config.toml" 2>/dev/null |
     python3 -Ic 'import json, sys
 why = json.load(sys.stdin)
@@ -385,8 +392,8 @@ health=$("$bin" --health --json --config "$work/config.toml" 2>/dev/null) && fin
 answer=$("$bin" --check --json --config "$work/nope.toml" 2>/dev/null) && fail "--check --json accepts a missing config"
 [[ $answer == '{"error":'*'"ok":false'* ]] || fail "an error isn't JSON: $answer"
 pass "--json answers are right, errors too"
-vw --block 203.0.113.8 | grep -q "allowlist" || fail "blocked an address on the allowlist"
-vw --block 10.0.0.0/8 | grep -q "private" || fail "blocked a private range"
+vw --block 203.0.113.8 | search -q "allowlist" || fail "blocked an address on the allowlist"
+vw --block 10.0.0.0/8 | search -q "private" || fail "blocked a private range"
 pass "blocking by hand works at once, and --why names the reason"
 
 reader=$(pgrep -P "$daemon")
@@ -397,7 +404,7 @@ grep -q "log reader stopped" "$work/log" || fail "no reason given"
 start
 logged "[blocklists] blocking 2 listed"
 reaches && fail "an address blocked by hand came back after a restart"
-vw --unblock 192.0.2.1 | grep -q "can connect again" || fail "--unblock failed"
+vw --unblock 192.0.2.1 | search -q "can connect again" || fail "--unblock failed"
 kill "$daemon"
 wait "$daemon" 2>/dev/null || true
 chmod 666 "$work/mine.txt"
@@ -435,9 +442,9 @@ blocked 203.0.113.40 SYN 21 22 23 80 443
 logged "[BANNED] 203.0.113.40 for 1h (threshold 5 reached)"
 logged "[scan] 192.168.0.10 tried 5 ports within 1m"
 [[ $(grep -cF '[scan]' "$work/log") -eq 1 ]] || fail "reported the same scan twice"
-bans | grep -qE '203\.0\.113\.4[12]|192\.168' && fail "banned someone who didn't scan, or may not be banned"
+bans | search -qE '203\.0\.113\.4[12]|192\.168' && fail "banned someone who didn't scan, or may not be banned"
 grep -q '"net":"192.168.0.10",.*"scan":true' "$work/events/bans.jsonl" || fail "no scan event for the notifier"
-"$bin" --why 203.0.113.40 | grep -q 'DPT=443' || fail "--why doesn't show the blocked packets"
+"$bin" --why 203.0.113.40 | search -q 'DPT=443' || fail "--why doesn't show the blocked packets"
 kill "$daemon"
 wait "$daemon" 2>/dev/null || true
 daemon=
@@ -450,12 +457,12 @@ printf 'allowlist_names = ["home.invalid"]\n' >"$work/config.toml"
 "$bin" --test-ban 198.51.100.61 >/dev/null
 printf '{"home.invalid":{"ips":["198.51.100.60"],"at":%s}}' "$(date +%s)" >"$work/cache/names.json"
 "$bin" --update-names --config "$work/config.toml" >/dev/null 2>&1 && fail "a failed lookup isn't reported"
-"$bin" --check --config "$work/config.toml" | grep -q 'home.invalid, now 198.51.100.60' ||
+"$bin" --check --config "$work/config.toml" | search -q 'home.invalid, now 198.51.100.60' ||
     fail "a failed lookup lost the last answer"
-"$bin" --why 198.51.100.60 --json --config "$work/config.toml" 2>/dev/null | grep -q '"allowlisted":true' || fail "--why ignores names"
+"$bin" --why 198.51.100.60 --json --config "$work/config.toml" 2>/dev/null | search -q '"allowlisted":true' || fail "--why ignores names"
 start
 logged "lifted 198.51.100.60: it is on the allowlist now"
-bans | grep -q 198.51.100.61 || fail "lifted a ban of someone else"
+bans | search -q 198.51.100.61 || fail "lifted a ban of someone else"
 kill "$daemon"
 wait "$daemon" 2>/dev/null || true
 daemon=

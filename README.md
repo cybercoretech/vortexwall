@@ -97,7 +97,7 @@ Checked on 2026-12-31 against each project's own documentation and source.
 "Not built in" means we found no such setting, not that it can't be scripted.
 Something wrong or out of date? [Open an issue](https://github.com/cybercoretech/vortexwall/issues).
 
-| | VortexWall 0.5 | [fail2ban](https://github.com/fail2ban/fail2ban) 1.1.1 | [fail2ban-rs](https://github.com/aejimmi/fail2ban-rs) 1.5.5 | [CrowdSec](https://docs.crowdsec.net) 1.8 | [SSHGuard](https://bitbucket.org/sshguard/sshguard) 2.6 |
+| | VortexWall 0.6 | [fail2ban](https://github.com/fail2ban/fail2ban) 1.1.1 | [fail2ban-rs](https://github.com/aejimmi/fail2ban-rs) 1.5.5 | [CrowdSec](https://docs.crowdsec.net) 1.8 | [SSHGuard](https://bitbucket.org/sshguard/sshguard) 2.6 |
 |---|---|---|---|---|---|
 | **Spares an address that logged in recently** | Yes, by default | Not built in | Not built in | Not built in | Not built in |
 | **Private networks** | Never banned, no setting can change it | You list them | You list them | Add-on whitelist (IPv4) | You list them |
