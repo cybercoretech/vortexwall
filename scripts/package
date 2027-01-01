@@ -1,0 +1,31 @@
+#!/bin/bash
+# package <binary> <x86_64|aarch64> <folder>: build the .deb and the .rpm.
+# Needs nfpm (https://nfpm.goreleaser.com).
+set -euo pipefail
+
+binary=$(realpath "$1")
+case "$2" in
+    x86_64) export PKG_ARCH=amd64 ;;
+    aarch64) export PKG_ARCH=arm64 ;;
+    *) echo "unknown architecture: $2" >&2; exit 2 ;;
+esac
+mkdir -p "$3"
+out=$(realpath "$3")
+cd "$(dirname "$(realpath "$0")")/.."
+
+# A binary that needs the build machine's libraries won't start on older systems.
+if readelf -d "$binary" | grep -q NEEDED; then
+    echo "$binary is not self-contained: build it for a -musl target" >&2
+    exit 1
+fi
+
+PKG_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+PKG_ROOT=$(mktemp -d)
+export PKG_VERSION PKG_ROOT
+trap 'rm -r "$PKG_ROOT"' EXIT
+
+scripts/stage "$binary" "$PKG_ROOT"
+for kind in deb rpm; do
+    nfpm package --config packaging/nfpm.yaml --packager "$kind" \
+        --target "$out/vortexwall-$2.$kind"
+done

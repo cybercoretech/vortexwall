@@ -329,9 +329,9 @@ async fn past_logins(cfg: &AppConfig) -> Vec<(IpAddr, u64)> {
         return logins;
     }
     for watch in cfg.watch.iter().filter(|w| w.filter == config::SSHD) {
-        let source = watch.source();
         let output = Command::new("journalctl")
-            .args(["-u", &source, "-o", "short-unix", "-q", "--no-pager"])
+            .args(watch.journal())
+            .args(["-o", "short-unix", "-q", "--no-pager"])
             .args(["--grep", "^Accepted ", "--since"])
             .arg(format!("-{} days", cfg.trust_login_days))
             .stdin(Stdio::null())
@@ -345,7 +345,7 @@ async fn past_logins(cfg: &AppConfig) -> Vec<(IpAddr, u64)> {
                 if !output.status.success() && !output.stderr.is_empty() {
                     eprintln!(
                         "[guard] couldn't read past logins for {}: {}",
-                        source,
+                        watch.source(),
                         String::from_utf8_lossy(&output.stderr).trim()
                     );
                 }

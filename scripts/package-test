@@ -1,0 +1,63 @@
+#!/bin/bash
+# package-test <file.deb|file.rpm>: install a package, use it, and remove it.
+# Changes the machine it runs on, so only for a throwaway one. Without a
+# running systemd (in a plain container) the services are only checked.
+set -euo pipefail
+
+package=$(realpath "$1")
+case "$package" in
+    *.deb)
+        install=(apt-get install -y -q "$package")
+        again=(apt-get install -y -q --reinstall "$package")
+        remove=(apt-get remove -y -q vortexwall)
+        ;;
+    *.rpm)
+        install=(dnf install -y -q "$package")
+        again=(dnf reinstall -y -q "$package")
+        remove=(dnf remove -y -q vortexwall)
+        ;;
+esac
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+runs() { systemctl is-active --quiet "$1"; }
+pid() { systemctl show -P MainPID vortexwall-enforce; }
+
+"${install[@]}"
+vortexwall --version
+vortexwall --check
+if grep -l /usr/local /usr/bin/vortexwall-toggle /usr/lib/systemd/system/vortexwall*; then
+    fail "a path from an install by hand"
+fi
+systemd-analyze verify /usr/lib/systemd/system/vortexwall*.{service,timer}
+echo "ok: installed"
+
+if [ -d /run/systemd/system ]; then
+    ! runs vortexwall || fail "started by itself"
+    systemctl enable --now vortexwall
+    sleep 2
+    runs vortexwall || fail "dry-run doesn't run"
+    echo "ok: dry-run"
+
+    vortexwall-toggle try 5
+    sleep 2
+    runs vortexwall-enforce || fail "enforcement doesn't run"
+    vortexwall --test-ban 203.0.113.9
+    vortexwall-toggle keep
+    echo "ok: enforcing"
+
+    before=$(pid)
+    "${again[@]}"
+    sleep 2
+    runs vortexwall-enforce || fail "stopped by an upgrade"
+    [ "$before" != "$(pid)" ] || fail "still the old version after an upgrade"
+    vortexwall --bans | grep -qF 203.0.113.9 || fail "an upgrade lifted a ban"
+    echo "ok: upgraded"
+fi
+
+"${remove[@]}"
+[ ! -e /usr/bin/vortexwall ] || fail "the program is still there"
+if [ -d /run/systemd/system ]; then
+    ! runs vortexwall-enforce || fail "still running"
+    ! nft list table inet vortexwall 2>/dev/null || fail "the bans are still there"
+fi
+echo "ok: removed"

@@ -1,0 +1,36 @@
+# Used by scripts/package.
+name: vortexwall
+arch: ${PKG_ARCH}
+version: ${PKG_VERSION}
+maintainer: Cybercore Tech <dev@cybercoretech.net>
+description: |
+  Bans addresses that keep failing to log in, with nftables
+  Watches the logs of SSH, web, mail and other servers, and blocks whoever
+  keeps guessing passwords. Starts without banning anyone, so you can look
+  first.
+homepage: https://github.com/cybercoretech/vortexwall
+license: MIT
+section: admin
+priority: optional
+
+depends:
+  - nftables
+  - systemd
+# For blocklists and messages.
+recommends:
+  - curl
+
+contents:
+  - src: ${PKG_ROOT}/usr/bin/*
+    dst: /usr/bin
+    expand: true
+  - src: ${PKG_ROOT}/usr/lib/systemd/system/*
+    dst: /usr/lib/systemd/system
+    expand: true
+  - src: ${PKG_ROOT}/usr/share/doc/vortexwall/*
+    dst: /usr/share/doc/vortexwall
+    expand: true
+
+scripts:
+  postinstall: packaging/postinstall.sh
+  preremove: packaging/preremove.sh
