@@ -220,9 +220,20 @@ fn blocklists_spare_the_allowlist_and_recent_logins() {
         "Accepted publickey for a from 198.51.100.7 port 1 ssh2",
         NOW,
     );
-    let spared = |now| -> Vec<String> { e.never_blocked(now).iter().map(Net::to_string).collect() };
-    assert_eq!(spared(NOW + 1), ["203.0.113.0/24", "198.51.100.7"]);
-    assert_eq!(spared(NOW + 31 * DAY), ["203.0.113.0/24"]);
+    let spared = |by_hand: &[Net], now| -> Vec<String> {
+        e.never_blocked(by_hand, now)
+            .iter()
+            .map(Net::to_string)
+            .collect()
+    };
+    assert_eq!(spared(&[], NOW + 1), ["198.51.100.7", "203.0.113.0/24"]);
+    // A login can be stolen: blocking by hand beats it, but not the allowlist.
+    let all = [
+        "198.51.100.0/24".parse().unwrap(),
+        "203.0.113.5".parse().unwrap(),
+    ];
+    assert_eq!(spared(&all, NOW + 1), ["203.0.113.0/24"]);
+    assert_eq!(spared(&[], NOW + 31 * DAY), ["203.0.113.0/24"]);
 }
 
 fn net(s: &str) -> Net {

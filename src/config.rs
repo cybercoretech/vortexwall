@@ -127,7 +127,8 @@ pub struct AppConfig {
     /// cannot be overridden by this config either way).
     #[serde(default)]
     pub allowlist: Vec<Net>,
-    /// Shared blocklists to use (see `blocklist::SOURCES`). None by default.
+    /// Blocklists to use: shared ones (see `blocklist::SOURCES`), files and
+    /// web addresses. None by default.
     #[serde(default)]
     pub blocklists: Vec<String>,
     #[serde(default = "default_watch")]
@@ -231,12 +232,8 @@ pub fn validate(cfg: &AppConfig) -> Result<(), String> {
         validate_limits(&cfg.limits(index), &cfg.ban_growth)
             .map_err(|e| format!("{}: {e}", watch.source()))?;
     }
-    if let Some(name) = cfg.blocklists.iter().find(|n| blocklist::find(n).is_none()) {
-        let known: Vec<&str> = blocklist::SOURCES.iter().map(|s| s.name).collect();
-        return Err(format!(
-            "unknown blocklist \"{name}\"; available: {}",
-            known.join(", ")
-        ));
+    for name in &cfg.blocklists {
+        blocklist::list(name)?;
     }
     Ok(())
 }
@@ -427,6 +424,7 @@ mod tests {
             "[[watch]]\nfile = '/var/log/nginx/access.log'\nfilter = 'nginx'",
             "[[watch]]\ncontainer = 'immich_server'\nfilter = 'immich'",
             "blocklists = ['blocklist-de-ssh', 'spamhaus-drop']",
+            "blocklists = ['/etc/vortexwall/mine.txt', 'https://example.com/bans.txt']",
         ] {
             assert_eq!(check(good), Ok(()), "{good}");
         }

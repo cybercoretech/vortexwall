@@ -3,7 +3,7 @@
 use crate::config::{self, AppConfig};
 use crate::net::Net;
 use crate::state::State;
-use crate::{blocklist, nft, state, unix_now};
+use crate::{blocked, blocklist, nft, state, unix_now};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,9 +20,10 @@ pub enum Mode {
 #[derive(Debug, Clone)]
 pub struct List {
     pub name: String,
-    /// Seconds since the download, and whether it is still in use.
-    pub freshness: Option<(u64, bool)>,
-    pub entries: usize,
+    /// How many entries, or why it isn't used.
+    pub entries: Result<usize, String>,
+    /// Seconds since the download. `None` for a file of your own.
+    pub age: Option<u64>,
 }
 
 /// What only root may see.
@@ -34,6 +35,8 @@ pub struct Private {
     pub paused_until: Option<u64>,
     pub state: Result<State, String>,
     pub lists: Vec<List>,
+    /// Blocked for good, by hand.
+    pub blocked: Result<Vec<blocked::Entry>, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -49,7 +52,7 @@ pub struct System {
     pub private: Option<Private>,
 }
 
-pub fn look(cfg: &AppConfig, config: Option<&Path>) -> System {
+pub fn look(cfg: &AppConfig, config: Option<&Path>, by_hand: &Path) -> System {
     let unit = crate::current_unit();
     let shown = Command::new("systemctl")
         .args(["show", unit, "-p", "ActiveState", "-p", "UnitFileState"])
@@ -61,7 +64,7 @@ pub fn look(cfg: &AppConfig, config: Option<&Path>) -> System {
     let mut system = System {
         config: config.map(Path::to_path_buf),
         config_trusted: config.is_none_or(|p| config::check_trusted(p).is_ok()),
-        private: root.then(|| look_closer(cfg)),
+        private: root.then(|| look_closer(cfg, by_hand)),
         ..System::default()
     };
     (system.mode, system.since, system.at_boot) = read_unit(unit, &shown);
@@ -86,7 +89,7 @@ fn read_unit(unit: &str, shown: &str) -> (Mode, String, bool) {
     (mode, since, get("UnitFileState") == "enabled")
 }
 
-fn look_closer(cfg: &AppConfig) -> Private {
+fn look_closer(cfg: &AppConfig, by_hand: &Path) -> Private {
     let now = unix_now();
     let text = |e: std::io::Error| e.to_string();
     let dir = blocklist::default_dir();
@@ -101,15 +104,15 @@ fn look_closer(cfg: &AppConfig) -> Private {
             .blocklists
             .iter()
             .map(|name| {
-                let (one, time) = (std::slice::from_ref(name), SystemTime::now());
+                let list = blocklist::load(name, &dir, SystemTime::now(), true);
                 List {
-                    name: name.clone(),
-                    freshness: blocklist::freshness(name, &dir, time)
-                        .map(|(age, used)| (age.as_secs(), used)),
-                    entries: blocklist::read(one, &dir, time).len(),
+                    name: blocklist::label(name),
+                    age: list.as_ref().ok().and_then(|l| l.age).map(|a| a.as_secs()),
+                    entries: list.map(|l| l.nets.len()),
                 }
             })
             .collect(),
+        blocked: blocked::read(by_hand),
     }
 }
 

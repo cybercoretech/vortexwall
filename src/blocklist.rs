@@ -1,13 +1,15 @@
-//! Shared blocklists: addresses other people already caught. Off by default,
-//! and download-only — nothing about this machine is ever sent anywhere.
+//! Blocklists: addresses other people already caught, and lists of your own, as
+//! a file or a web address. Off by default, and download-only — nothing about this machine is ever sent anywhere.
 //!
 //! Downloading happens in a separate service (`--update-blocklists`) that has
 //! no power over the firewall; the daemon that has it has no network access.
 
+use crate::config;
 use crate::net::Net;
-use std::io;
+use crate::state::{duration, printable};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 /// Addresses change hands, so a list that stopped updating is dropped.
@@ -72,39 +74,176 @@ const RESERVED: [&str; 13] = [
     "ff00::/8",
 ];
 
-/// The usable entries of a list: one address or range per line, or one JSON
-/// object per line with a "cidr". Everything else is skipped.
-fn parse(text: &str) -> Vec<Net> {
-    let reserved: Vec<Net> = RESERVED.iter().filter_map(|r| r.parse().ok()).collect();
-    text.lines()
-        .filter_map(|line| {
-            if line.starts_with('{') {
-                let entry: serde_json::Value = serde_json::from_str(line).ok()?;
-                entry.get("cidr")?.as_str()?.parse().ok()
-            } else {
-                line.split(['#', ';']).next()?.trim().parse().ok()
-            }
-        })
-        .filter(|net: &Net| !net.is_huge() && !reserved.iter().any(|r| r.overlaps(net)))
-        .collect()
+/// Why an address can't be on a list, if so.
+pub fn check(net: &Net) -> Result<(), String> {
+    if net.is_huge() {
+        return Err(format!("{net} is too big, that must be a mistake"));
+    }
+    let reserved = |r: &str| r.parse().is_ok_and(|r: Net| r.overlaps(net));
+    if RESERVED.iter().any(|r| reserved(r)) {
+        return Err(format!("{net} is a private or special address"));
+    }
+    Ok(())
 }
 
-/// Everything on the chosen lists, from the last download.
-pub fn read(names: &[String], dir: &Path, now: SystemTime) -> Vec<Net> {
-    let files = names.iter().filter_map(|n| find(n)).flat_map(|s| s.files);
-    let mut nets: Vec<Net> = files
-        .filter_map(|(file, _)| {
-            let path = dir.join(file);
-            if age(&path, now)? > MAX_AGE {
-                return None;
+/// What one line of a list means: an address or range at its start, or a JSON
+/// object with a "cidr". `None`: nothing, like a comment.
+pub fn entry(line: &str) -> Result<Option<Net>, String> {
+    let found: Net = if line.starts_with('{') {
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
+            return Err("not valid JSON".to_string());
+        };
+        match entry.get("cidr").and_then(|cidr| cidr.as_str()) {
+            Some(cidr) => cidr.parse()?,
+            None => return Ok(None),
+        }
+    } else {
+        let words = line.split(['#', ';']).next().unwrap_or_default();
+        let first = |c: char| c.is_whitespace() || c == ',';
+        match words
+            .trim()
+            .split(first)
+            .next()
+            .map(|w| w.trim_matches('"'))
+        {
+            None | Some("") => return Ok(None),
+            Some(word) => word.parse()?,
+        }
+    };
+    check(&found).map(|()| Some(found))
+}
+
+/// The usable entries of a list.
+fn parse(text: &str) -> Vec<Net> {
+    text.lines().filter_map(|l| entry(l).ok()?).collect()
+}
+
+/// One entry of `blocklists` in the config.
+pub enum List<'a> {
+    Known(&'static Source),
+    File(&'a Path),
+    Url(&'a str),
+}
+
+pub fn list(name: &str) -> Result<List<'_>, String> {
+    if let Some(known) = find(name) {
+        return Ok(List::Known(known));
+    }
+    if name.starts_with('/') {
+        return Ok(List::File(Path::new(name)));
+    }
+    let Some((scheme, rest)) = name.split_once("://") else {
+        let known: Vec<&str> = SOURCES.iter().map(|s| s.name).collect();
+        return Err(format!(
+            "unknown blocklist \"{name}\"; use {}, the full path of a file, or an https:// address",
+            known.join(", ")
+        ));
+    };
+    let host = rest.split(['/', '?']).next().unwrap_or_default();
+    // Whoever can change a list on its way here can have anyone blocked.
+    if scheme != "https" || host.is_empty() {
+        return Err(format!(
+            "blocklist \"{}\" must be an https:// address",
+            label(name)
+        ));
+    }
+    if host.contains('@') {
+        return Err("a blocklist address can't have a password in it".to_string());
+    }
+    if name.contains(|c: char| c.is_control() || c.is_whitespace() || "\"\\".contains(c)) {
+        return Err(format!(
+            "blocklist \"{}\" has a character in it that can't be in an address",
+            label(name)
+        ));
+    }
+    Ok(List::Url(name))
+}
+
+/// What to call a list. An address can have a secret behind the "?".
+pub fn label(name: &str) -> String {
+    printable(name.split('?').next().unwrap_or(name))
+}
+
+/// Where the download of a web address is kept (its FNV-1a hash).
+fn file_name(url: &str) -> String {
+    let hash = url.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("own-{hash:016x}.txt")
+}
+
+/// (file name, address) of everything a list downloads.
+fn downloads(list: &List) -> Vec<(String, String)> {
+    match list {
+        List::Known(source) => {
+            let files = source.files.iter();
+            files.map(|(f, u)| (f.to_string(), u.to_string())).collect()
+        }
+        List::File(_) => Vec::new(),
+        List::Url(url) => vec![(file_name(url), url.to_string())],
+    }
+}
+
+#[derive(Default)]
+pub struct Loaded {
+    pub nets: Vec<Net>,
+    /// Lines that should be an address but can't be used, and why.
+    pub skipped: Vec<String>,
+    /// Since the download. `None` for a file of your own.
+    pub age: Option<Duration>,
+}
+
+impl Loaded {
+    fn add(&mut self, text: &str) {
+        for (index, line) in text.lines().enumerate() {
+            match entry(line) {
+                Ok(net) => self.nets.extend(net),
+                Err(why) => {
+                    let start: String = printable(line).chars().take(40).collect();
+                    let number = index + 1;
+                    self.skipped
+                        .push(format!("line {number}: \"{start}\": {why}"));
+                }
             }
-            Some(parse(&std::fs::read_to_string(path).ok()?))
-        })
-        .flatten()
-        .collect();
-    nets.sort_unstable();
-    nets.dedup();
-    nets
+        }
+    }
+}
+
+/// What is on one list, from the file or the last download. `enforce`: it
+/// decides on real bans, so only root may have written the file.
+pub fn load(name: &str, dir: &Path, now: SystemTime, enforce: bool) -> Result<Loaded, String> {
+    let list = list(name)?;
+    let mut loaded = Loaded::default();
+    if let List::File(path) = list {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("can't be read: {e}"))?;
+        if enforce {
+            config::check_trusted(path)?;
+        }
+        loaded.add(&text);
+        return Ok(loaded);
+    }
+    for (file, _) in downloads(&list) {
+        let path = dir.join(file);
+        let age = age(&path, now).ok_or("never downloaded; is its timer on?")?;
+        if age > MAX_AGE {
+            return Err(format!("{} old, too old to use", duration(age.as_secs())));
+        }
+        loaded.age = loaded.age.max(Some(age));
+        loaded.add(&std::fs::read_to_string(path).map_err(|e| e.to_string())?);
+    }
+    Ok(loaded)
+}
+
+/// Everything on the chosen lists, and what is wrong with any of them.
+pub fn read(names: &[String], dir: &Path, now: SystemTime) -> (Vec<Net>, Vec<String>) {
+    let (mut nets, mut problems) = (Vec::new(), Vec::new());
+    for name in names {
+        match load(name, dir, now, true) {
+            Ok(loaded) => nets.extend(loaded.nets),
+            Err(why) => problems.push(format!("{}: {why}", label(name))),
+        }
+    }
+    (nets, problems)
 }
 
 /// `None` if the file isn't there.
@@ -113,30 +252,27 @@ fn age(path: &Path, now: SystemTime) -> Option<Duration> {
     Some(now.duration_since(modified).unwrap_or_default())
 }
 
-/// How long ago a list was last downloaded, and whether it is still in use.
-/// `None` if it never was. A list of several files is as old as its oldest.
-pub fn freshness(name: &str, dir: &Path, now: SystemTime) -> Option<(Duration, bool)> {
-    let files = find(name)?.files.iter();
-    let ages: Option<Vec<Duration>> = files.map(|(file, _)| age(&dir.join(file), now)).collect();
-    let oldest = ages?.into_iter().max()?;
-    Some((oldest, oldest <= MAX_AGE))
-}
-
 /// Download the chosen lists. One that fails keeps its previous copy.
 /// Returns how many failed.
 pub fn update(names: &[String], dir: &Path) -> usize {
     let mut failed = 0;
-    for (file, url) in names.iter().filter_map(|n| find(n)).flat_map(|s| s.files) {
-        let path = dir.join(file);
-        if age(&path, SystemTime::now()).is_some_and(|age| age < MIN_AGE) {
-            println!("[blocklists] {file}: downloaded less than a day ago, skipped");
-            continue;
-        }
-        match download(url, &path) {
-            Ok(count) => println!("[blocklists] {file}: {count} entries"),
-            Err(e) => {
-                eprintln!("[blocklists] {file}: {e}");
-                failed += 1;
+    for name in names {
+        let Ok(list) = list(name) else { continue };
+        let name = label(name);
+        for (file, url) in downloads(&list) {
+            let path = dir.join(file);
+            let fresh = age(&path, SystemTime::now()).is_some_and(|age| age < MIN_AGE);
+            // Your own server can be asked as often as you like.
+            if fresh && matches!(list, List::Known(_)) {
+                println!("[blocklists] {name}: downloaded less than a day ago, skipped");
+                continue;
+            }
+            match download(&url, &path) {
+                Ok(count) => println!("[blocklists] {name}: {count} entries"),
+                Err(e) => {
+                    eprintln!("[blocklists] {name}: {e}");
+                    failed += 1;
+                }
             }
         }
     }
@@ -145,8 +281,15 @@ pub fn update(names: &[String], dir: &Path) -> usize {
 
 fn download(url: &str, path: &Path) -> io::Result<usize> {
     let part = path.with_extension("part");
-    let output = Command::new("curl")
-        .args(["-fsSL", "--proto", "=https", "--max-time", "60"])
+    let mut curl = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--globoff",
+            "--proto",
+            "=https",
+            "--max-time",
+            "60",
+        ])
         .args(["--max-filesize", "20000000", "--user-agent"])
         .arg(concat!(
             "vortexwall/",
@@ -155,8 +298,17 @@ fn download(url: &str, path: &Path) -> io::Result<usize> {
         ))
         .arg("-o")
         .arg(&part)
-        .arg(url)
-        .output()?;
+        // Not as an argument, where every user could see a secret in it.
+        .args(["--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = curl.stdin.take() {
+        // `list` refused quotes, backslashes and line breaks.
+        stdin.write_all(format!("url = \"{url}\"\n").as_bytes())?;
+    }
+    let output = curl.wait_with_output()?;
     if !output.status.success() {
         let why = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(io::Error::other(format!("download failed: {why}")));

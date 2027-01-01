@@ -8,13 +8,14 @@ mod app;
 mod system;
 mod ui;
 
-use crate::config::WatchConfig;
+use crate::config::{AppConfig, WatchConfig};
 use crate::reader::{follow, Line};
-use crate::{lifts, load_config, nft, unix_now, Args};
+use crate::{blocked, lifts, load_config, nft, unix_now, Args};
 use app::{App, Effect, Past};
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::DefaultTerminal;
 use std::io::{self, IsTerminal};
+use std::path::Path;
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -57,7 +58,8 @@ pub fn run(args: &Args) -> io::Result<()> {
         });
     }
 
-    let system = system::look(&cfg, config_path.as_deref());
+    let by_hand = blocked::path(args.config.as_deref());
+    let system = system::look(&cfg, config_path.as_deref(), &by_hand);
     let mut app = App::new(cfg, readers, system, started);
     let mut terminal = ratatui::init();
     let result = event_loop(
@@ -66,6 +68,7 @@ pub fn run(args: &Args) -> io::Result<()> {
         &mut lines,
         &past,
         config_path.as_deref(),
+        &by_hand,
     );
     ratatui::restore();
     result
@@ -76,7 +79,8 @@ fn event_loop(
     app: &mut App,
     lines: &mut mpsc::Receiver<Line>,
     past: &std_mpsc::Receiver<Past>,
-    config_path: Option<&std::path::Path>,
+    config_path: Option<&Path>,
+    by_hand: &Path,
 ) -> io::Result<()> {
     let mut looked = Instant::now();
     loop {
@@ -101,7 +105,7 @@ fn event_loop(
                         None => {}
                         Some(Effect::Quit) => return Ok(()),
                         Some(effect) => {
-                            app.message = Some(perform(&effect));
+                            app.message = Some(perform(&effect, &app.cfg, by_hand));
                             look_again = true;
                         }
                     }
@@ -109,14 +113,14 @@ fn event_loop(
             }
         }
         if look_again {
-            app.set_system(system::look(&app.cfg, config_path));
+            app.set_system(system::look(&app.cfg, config_path, by_hand));
             looked = Instant::now();
         }
     }
 }
 
 /// Do it, and say how it went.
-fn perform(effect: &Effect) -> Result<String, String> {
+fn perform(effect: &Effect, cfg: &AppConfig, by_hand: &Path) -> Result<String, String> {
     let (done, text) = match effect {
         Effect::Pause(minutes) => (nft::pause(minutes * 60), "Paused".to_string()),
         Effect::Resume => (nft::resume(), "Blocking again".to_string()),
@@ -124,6 +128,8 @@ fn perform(effect: &Effect) -> Result<String, String> {
             nft::lift(*net).and_then(|()| lifts::note(Some(*net))),
             format!("{net} unbanned"),
         ),
+        Effect::Block(net, note) => return blocked::add(by_hand, cfg, *net, note, false),
+        Effect::Unblock(net) => return blocked::remove(by_hand, *net),
         Effect::Quit => return Ok(String::new()),
     };
     done.map(|()| text).map_err(|e| {

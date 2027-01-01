@@ -1,7 +1,7 @@
 //! Drawing. Every screen shares one frame: a header, the cards, and a key
 //! bar of the same width as the cards, with all text on the same left edge.
 
-use super::app::{App, Dialog, Near, Tab, Tone, HOURS, TABS};
+use super::app::{App, Dialog, Near, Tab, Tone, HOURS, NEVER, TABS};
 use super::system::{Mode, Private};
 use crate::state::{duration, printable};
 use jiff::{tz::TimeZone, Timestamp};
@@ -183,7 +183,7 @@ fn draw_footer(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
     let mut keys = match app.tab {
         Tab::Live | Tab::Health => vec![("1-5", "screens"), pause],
         Tab::Filters => vec![("↑↓", "choose")],
-        Tab::Bans => vec![("↑↓", "choose"), ("u", "unban"), pause],
+        Tab::Bans => vec![("↑↓", "pick"), ("u", "unban"), ("b", "block"), pause],
         Tab::Replay => vec![("↑↓", "choose"), ("←→", "change"), ("r", "reset")],
     };
     keys.extend([("?", "help"), ("q", "quit")]);
@@ -216,7 +216,7 @@ fn draw_footer(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
         width: room,
         ..inner
     };
-    if inner.width - used < room {
+    if inner.width.saturating_sub(used) < room {
         frame.render_widget(Clear, right);
         frame.render_widget(Block::new().style(Style::new().bg(t.bg)), right);
     }
@@ -521,7 +521,10 @@ fn draw_bans(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
                 None => ("by hand".to_string(), ""),
             };
             let source = source.rsplit('/').next().unwrap_or_default();
-            let left = duration(until - app.now);
+            let (left, times, source) = match *until {
+                NEVER => ("never".to_string(), "for good".to_string(), "you"),
+                until => (duration(until - app.now), times, source),
+            };
             let row = format!("{:<28}{left:<12}{times:<12}{source}", net.to_string());
             let width = inner.width as usize;
             if i == chosen {
@@ -535,6 +538,14 @@ fn draw_bans(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
 
     let net = bans[chosen].0;
     let inner = card(frame, t, &format!("Why {net} is banned"), bottom);
+    if let Some(note) = app.blocked(&net) {
+        let lines = [
+            Line::raw("You blocked it for good."),
+            Line::styled(note, t.muted()),
+        ];
+        text(frame, inner, lines);
+        return;
+    }
     let Some(record) = record(&net) else {
         let note = "Nothing on record: it was banned by hand.";
         text(frame, inner, [Line::styled(note, t.muted())]);
@@ -813,24 +824,27 @@ fn add_private(app: &App, private: &Private, add: &mut dyn FnMut(Check, &str, St
         }
         Err(e) => add(Check::Problem, "Ban history", printable(e)),
     }
+    match &private.blocked {
+        Ok(entries) if entries.is_empty() => {}
+        Ok(entries) => add(
+            Check::Ok,
+            "Blocked by hand",
+            format!("{} listed", entries.len()),
+        ),
+        Err(e) => add(Check::Problem, "Blocked by hand", printable(e)),
+    }
     for list in &private.lists {
-        let (check, text) = match list.freshness {
-            None => (
-                Check::Problem,
-                "never downloaded; is its timer on?".to_string(),
-            ),
-            Some((age, false)) => (
-                Check::Problem,
-                format!("{} old, too old to use", duration(age)),
-            ),
+        let (check, text) = match (&list.entries, list.age) {
+            (Err(why), _) => (Check::Problem, printable(why)),
+            (Ok(entries), None) => (Check::Ok, format!("{entries} listed, your own file")),
             // The timer runs daily; two days means it failed at least once.
-            Some((age, true)) => (
+            (Ok(entries), Some(age)) => (
                 if age < 2 * 86_400 {
                     Check::Ok
                 } else {
                     Check::Problem
                 },
-                format!("{} entries, {} old", list.entries, duration(age)),
+                format!("{entries} listed, {} old", duration(age)),
             ),
         };
         add(check, &list.name, text);
@@ -980,6 +994,30 @@ fn draw_dialog(frame: &mut Frame, app: &App, t: &Theme, dialog: Dialog, area: Re
                 escape("keep blocking"),
             ],
         ),
+        Dialog::Block(net) => (
+            format!("Block {net} for good?"),
+            t.ban,
+            vec![
+                Line::raw("It stays out until you take it off again,"),
+                Line::raw("with u on this screen or with --unblock."),
+                Line::raw(""),
+                option("y", t.ban, "block for good"),
+                Line::raw(""),
+                escape("let the ban run out"),
+            ],
+        ),
+        Dialog::Unban(net) if app.blocked(&net).is_some() => (
+            format!("Unblock {net}?"),
+            t.ban,
+            vec![
+                Line::raw("You blocked it for good. It can connect again"),
+                Line::raw("within a minute."),
+                Line::raw(""),
+                option("y", t.ban, "unblock"),
+                Line::raw(""),
+                escape("leave it blocked"),
+            ],
+        ),
         Dialog::Unban(net) => {
             let private = app.system.private.as_ref();
             let state = private.and_then(|p| p.state.as_ref().ok());
@@ -1010,6 +1048,7 @@ fn draw_dialog(frame: &mut Frame, app: &App, t: &Theme, dialog: Dialog, area: Re
                 ("↑ ↓", "choose a row (j and k too)"),
                 ("← →", "change a setting in Replay"),
                 ("u", "unban the chosen address"),
+                ("b", "block the chosen address for good"),
                 ("p", "pause or resume"),
                 ("q", "quit; VortexWall keeps running"),
             ];

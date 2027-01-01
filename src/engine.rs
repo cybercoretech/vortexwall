@@ -173,12 +173,20 @@ impl Engine {
         }
     }
 
-    /// What blocklists may not touch: the allowlist, and whoever logged in
-    /// recently.
-    pub fn never_blocked(&self, now: u64) -> Vec<Net> {
+    /// Whoever logged in recently.
+    pub fn trusted_logins(&self, now: u64) -> Vec<Net> {
         let logins = self.state.logins.keys();
         let trusted = logins.filter(|net| self.is_trusted(net, now));
-        self.cfg.allowlist.iter().chain(trusted).copied().collect()
+        trusted.copied().collect()
+    }
+
+    /// What blocklists may not touch: the allowlist, and whoever logged in
+    /// recently. A login could be stolen, so blocking by hand beats that one.
+    pub fn never_blocked(&self, by_hand: &[Net], now: u64) -> Vec<Net> {
+        let mut nets = self.trusted_logins(now);
+        nets.retain(|net| !by_hand.iter().any(|blocked| blocked.overlaps(net)));
+        nets.extend(&self.cfg.allowlist);
+        nets
     }
 
     fn count(&mut self, watch: usize, event: &AuthEvent, line: &str, now: u64) -> Option<Action> {

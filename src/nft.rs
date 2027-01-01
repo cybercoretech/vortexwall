@@ -140,6 +140,15 @@ pub fn set_blocklists(blocked: &[Net], allowed: &[Net]) -> io::Result<()> {
     run_script(&script)
 }
 
+/// Add one address or range to what the blocklists block, ahead of the
+/// daemon, which does the same within a minute.
+pub fn block(net: Net) -> io::Result<()> {
+    let family = if net.is_ipv4() { "4" } else { "6" };
+    run_script(&format!(
+        "add element {TABLE} blocklist{family} {{ {net} }}\n"
+    ))
+}
+
 fn delete_elements(nets: &[Net]) -> String {
     nets.iter()
         .map(|net| format!("delete element {TABLE} {} {{ {net} }}\n", set_name(net)))

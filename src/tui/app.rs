@@ -13,6 +13,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 pub const HOURS: usize = 24;
+/// When a block made by hand ends.
+pub const NEVER: u64 = u64::MAX;
 const DAY: u64 = 86_400;
 /// Lines kept for the log panel: more than any terminal is high.
 const LOG_LINES: usize = 400;
@@ -38,6 +40,7 @@ pub const TABS: [(Tab, &str); 5] = [
 pub enum Dialog {
     Pause,
     Unban(Net),
+    Block(Net),
     Help,
 }
 
@@ -48,6 +51,9 @@ pub enum Effect {
     Pause(u64),
     Resume,
     Unban(Net),
+    /// For good, with a note.
+    Block(Net, String),
+    Unblock(Net),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -409,13 +415,21 @@ impl App {
         (until > self.now).then_some(until)
     }
 
-    /// Current bans and when each ends, the newest first.
+    /// What was written down about an address blocked for good, if it is.
+    pub fn blocked(&self, net: &Net) -> Option<&str> {
+        let entries = self.system.private.as_ref()?.blocked.as_ref().ok()?;
+        let entry = entries.iter().find(|e| e.net == *net)?;
+        Some(&entry.note)
+    }
+
+    /// Current bans and when each ends, the newest first, then those blocked
+    /// for good.
     pub fn bans(&self) -> Vec<(Net, u64)> {
         let Some(private) = &self.system.private else {
             return Vec::new();
         };
         let mut bans = private.bans.clone().unwrap_or_default();
-        bans.retain(|(_, until)| *until > self.now);
+        bans.retain(|(net, until)| *until > self.now && self.blocked(net).is_none());
         let since = |net: &Net| {
             let state = private.state.as_ref().ok();
             state
@@ -423,6 +437,8 @@ impl App {
                 .map_or(0, |r| r.banned_at)
         };
         bans.sort_by_key(|(net, _)| (std::cmp::Reverse(since(net)), *net));
+        let by_hand = private.blocked.iter().flatten();
+        bans.extend(by_hand.map(|e| (e.net, NEVER)));
         bans
     }
 
@@ -492,6 +508,14 @@ impl App {
                 let chosen = bans.get(self.selection(&bans));
                 self.dialog = chosen.map(|(net, _)| Dialog::Unban(*net));
             }
+            KeyCode::Char('b') if self.tab == Tab::Bans => {
+                let bans = self.bans();
+                let chosen = bans.get(self.selection(&bans));
+                let chosen = chosen.filter(|(_, until)| *until != NEVER);
+                self.dialog = chosen.map(|(net, _)| Dialog::Block(*net));
+                // It moves to the end of the list; stay with it.
+                self.selected = chosen.map(|(net, _)| *net).or(self.selected);
+            }
             _ => {}
         }
         None
@@ -502,14 +526,32 @@ impl App {
             (Dialog::Pause, KeyCode::Char('1')) => Some(Effect::Pause(5)),
             (Dialog::Pause, KeyCode::Char('2')) => Some(Effect::Pause(15)),
             (Dialog::Pause, KeyCode::Char('3')) => Some(Effect::Pause(60)),
-            (Dialog::Unban(net), KeyCode::Char('y')) => Some(Effect::Unban(net)),
+            (Dialog::Unban(net), KeyCode::Char('y')) => Some(match self.blocked(&net) {
+                Some(_) => Effect::Unblock(net),
+                None => Effect::Unban(net),
+            }),
+            (Dialog::Block(net), KeyCode::Char('y')) => Some(Effect::Block(net, self.note(&net))),
             (_, KeyCode::Esc | KeyCode::Char('q')) => None,
-            (Dialog::Unban(_), KeyCode::Char('n')) => None,
+            (Dialog::Unban(_) | Dialog::Block(_), KeyCode::Char('n')) => None,
             (Dialog::Help, KeyCode::Char('?')) => None,
             _ => return None,
         };
         self.dialog = None;
         effect
+    }
+
+    /// What to remember about an address that is now blocked for good.
+    fn note(&self, net: &Net) -> String {
+        let state = self
+            .system
+            .private
+            .as_ref()
+            .and_then(|p| p.state.as_ref().ok());
+        let record = state.and_then(|s| s.offenders.get(net));
+        record.map_or(String::new(), |r| {
+            let plural = if r.times == 1 { "ban" } else { "bans" };
+            format!("after {} {plural}, by {}", r.times, r.source)
+        })
     }
 
     fn pause_or_resume(&mut self) -> Option<Effect> {

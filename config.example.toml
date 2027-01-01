@@ -25,8 +25,10 @@ ipv6_prefix = 64            # IPv6 is counted and banned per block this size
 max_tracked = 10000         # most addresses remembered at once
 max_bans_per_minute = 120   # brake, in case something goes badly wrong
 
-# Drop addresses others already caught. Choose from "blocklist-de-ssh" and
-# "spamhaus-drop", then: systemctl enable --now vortexwall-blocklists.timer
+# Drop addresses others already caught: "blocklist-de-ssh", "spamhaus-drop".
+# Or lists of your own: "/etc/vortexwall/mine.txt", "https://example.com/bans.txt".
+# For those that are downloaded: systemctl enable --now vortexwall-blocklists.timer
+# To block one address for good, use: vortexwall --block 203.0.113.9 --note "why"
 blocklists = []
 
 [[watch]]
