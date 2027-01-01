@@ -194,6 +194,10 @@ impl Importer<'_> {
                 service(unit.to_string(), "postfix")
             }
             "nginx-http-auth" => Ok(self.nginx(jail)),
+            "traefik-auth" => Err(
+                "VortexWall reads Traefik's access log as JSON. Set accessLog.format to json, then add it, see \"Watching more than SSH\" in the README"
+                    .to_string(),
+            ),
             "recidive" => Err(
                 "not needed: repeat offenders are banned for longer on their own".to_string(),
             ),

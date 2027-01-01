@@ -101,6 +101,17 @@ fn log_files_are_read_with_their_own_times() {
     );
     assert_eq!(line_time(&line), Some(now.timestamp().as_second() as u64));
     assert_eq!(line_time("bad login [bob] from 1.2.3.4"), None);
+    for line in [
+        r#"{"level":"info","ts":1798754703.46,"msg":"x"}"#,
+        r#"{"time":"2026-12-31T22:05:03Z","msg":"x"}"#,
+        r#"{"time":"2026-12-31T23:05:03+01:00","msg":"x"}"#,
+        r#"{"timestamp":1798754703460}"#,
+        // Not the time a visitor put in a field.
+        r#"{"agent":"[01/Jan/2020:00:00:00 +0000]","ts":1798754703}"#,
+    ] {
+        assert_eq!(line_time(line), Some(1_798_754_703), "{line}");
+    }
+    assert_eq!(line_time(r#"{"a":"[31/Dec/2026:23:05:03 +0100]"}"#), None);
 }
 
 #[test]

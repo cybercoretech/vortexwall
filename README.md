@@ -175,6 +175,8 @@ filter = "nginx"
 |---|---|---|
 | `sshd` (default) | `service = "sshd"` | Failed SSH logins |
 | `nginx` | `file`: the access log, default format | Failed HTTP basic auth |
+| `caddy` | `file`: an access log, or `service = "caddy"` if it logs there | Failed `basic_auth`. Caddy 2.7 or newer |
+| `traefik` | `file`: the access log, with `accessLog.format: json` | Failed `basicAuth`. The text format isn't supported, because it can be forged |
 | `postfix` | `service = "postfix"` (Debian: `"postfix@-"`) | Failed SMTP logins |
 | `dovecot` | `service = "dovecot"` | Failed IMAP, POP3 and ManageSieve logins |
 | `vaultwarden` | `file`: Vaultwarden's `LOG_FILE` | Failed logins, admin tokens and 2FA codes |
@@ -197,7 +199,8 @@ the limits of each log.
 **Before you add one:**
 - **Behind a proxy or CDN,** the log may show the proxy's address instead of
   the visitor's, and VortexWall would ban the proxy. Set up real client
-  addresses first (nginx: `set_real_ip_from`), and put the proxy in `allowlist`.
+  addresses first (nginx: `set_real_ip_from`, Caddy: `trusted_proxies`, Traefik:
+  `forwardedHeaders.trustedIPs`), and put the proxy in `allowlist`.
 - **Vaultwarden believes the `X-Real-IP` header**, which anyone can send. Put
   it behind a proxy that sets that header, or set `IP_HEADER=none`.
   Otherwise a stranger can get any address banned.
@@ -240,7 +243,30 @@ line = 'login ok for "bob" from 203.0.113.9'
 | `<TOKEN>` | One word the program itself writes: letters, digits and `. _ : / + = -` |
 | `<TEXT>` | Anything. **Use it for whatever a visitor can choose**, like a username |
 
-When a filter is loaded, VortexWall plays the attacker: it takes your example
+**If your program logs JSON,** name the fields instead. Everything in one
+`[[match]]` has to fit:
+
+```toml
+description = "My app: failed logins"
+format = "json"
+ip = "client.ip"                       # the field with the address
+
+[[match]]
+event = "login"
+status = [401, 403]                    # any of these
+user.name = "<TEXT>"                   # must be there, whatever it says
+
+[[example]]
+line = '{"event":"login","status":401,"user":{"name":"bob"},"client":{"ip":"203.0.113.9"}}'
+ip = "203.0.113.9"
+```
+
+Optional `[[ignore]]` blocks work the same way. `ip` can't be a request header
+such as `X-Forwarded-For`, because a visitor can send any address in it. Lines
+that aren't valid JSON, or give a field twice, are skipped. Your program must
+escape quotes in what it logs; if it doesn't, don't watch that file.
+
+When a text filter is loaded, VortexWall plays the attacker: it takes your example
 lines and hides fake addresses in every placeholder. If one gets through, the
 filter is refused and you see the line that fooled it. One thing it can't
 check is whether your program writes line breaks from a username into a log

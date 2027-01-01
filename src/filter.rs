@@ -7,15 +7,20 @@
 //! few placeholders, and `Filter::load` tries to fool every filter before it
 //! accepts it.
 
+mod json;
+
+use json::Json;
 use regex::Regex;
 use serde::Deserialize;
 use std::net::IpAddr;
 use std::path::Path;
 
 const BUILT_IN: &[(&str, &str)] = &[
+    ("caddy", include_str!("../filters/caddy.toml")),
     ("dovecot", include_str!("../filters/dovecot.toml")),
     ("nginx", include_str!("../filters/nginx.toml")),
     ("postfix", include_str!("../filters/postfix.toml")),
+    ("traefik", include_str!("../filters/traefik.toml")),
     ("vaultwarden", include_str!("../filters/vaultwarden.toml")),
 ];
 
@@ -24,12 +29,25 @@ const BUILT_IN: &[(&str, &str)] = &[
 #[serde(deny_unknown_fields)]
 struct FilterFile {
     description: String,
-    #[serde(rename = "match")]
-    matches: Vec<String>,
     #[serde(default)]
-    ignore: Vec<String>,
+    format: Format,
+    /// For JSON: the field with the address.
+    ip: Option<String>,
+    /// Text with placeholders, or for JSON, fields and what they hold.
+    #[serde(rename = "match")]
+    matches: Vec<toml::Value>,
+    #[serde(default)]
+    ignore: Vec<toml::Value>,
     #[serde(default, rename = "example")]
     examples: Vec<Example>,
+}
+
+#[derive(Deserialize, Default, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Format {
+    #[default]
+    Text,
+    Json,
 }
 
 /// A real log line, and the address to find in it (none if the line must
@@ -62,6 +80,14 @@ struct Pattern {
 
 impl Pattern {
     fn new(text: &str) -> Result<Self, String> {
+        match Self::parse(text)? {
+            (pattern, 1) => Ok(pattern),
+            _ => Err(only_one_address(text)),
+        }
+    }
+
+    /// The pattern, and how many addresses are in it.
+    fn parse(text: &str) -> Result<(Self, usize), String> {
         let (mut long, mut short) = ("(?s)^".to_string(), "(?s)^".to_string());
         let mut free_text = Vec::new();
         let mut addresses = 0;
@@ -92,15 +118,20 @@ impl Pattern {
             short.push_str(&literal);
             rest = &rest[c.len_utf8()..];
         }
-        if addresses != 1 {
-            return Err(format!("\"{text}\" must contain <IP> exactly once"));
+        if addresses > 1 {
+            return Err(only_one_address(text));
         }
         let compile = |source: String| Regex::new(&(source + "$")).map_err(|e| e.to_string());
-        Ok(Self {
+        let pattern = Self {
             longest: compile(long)?,
             shortest: compile(short)?,
             free_text,
-        })
+        };
+        Ok((pattern, addresses))
+    }
+
+    fn fits(&self, text: &str) -> bool {
+        self.longest.is_match(text)
     }
 
     /// Both readings of the line.
@@ -118,6 +149,10 @@ impl Pattern {
     }
 }
 
+fn only_one_address(text: &str) -> String {
+    format!("\"{text}\" must contain <IP> exactly once")
+}
+
 /// `<USER>` and the like: most likely a typo or a wrong guess.
 fn unknown_placeholder(text: &str) -> Option<&str> {
     let (name, _) = text.strip_prefix('<')?.split_once('>')?;
@@ -128,6 +163,17 @@ fn unknown_placeholder(text: &str) -> Option<&str> {
 #[derive(Clone)]
 pub struct Filter {
     pub description: String,
+    shape: Shape,
+}
+
+#[derive(Clone)]
+enum Shape {
+    Text(Text),
+    Json(Json),
+}
+
+#[derive(Clone)]
+struct Text {
     matches: Vec<Pattern>,
     ignore: Vec<Pattern>,
 }
@@ -144,12 +190,18 @@ impl Filter {
         if file.matches.is_empty() {
             return Err("match is empty, so it would never find anything".to_string());
         }
-        let compile = |patterns: &[String]| -> Result<Vec<Pattern>, String> {
-            patterns.iter().map(|p| Pattern::new(p)).collect()
+        let shape = match (file.format, &file.ip) {
+            (Format::Text, None) => Shape::Text(Text::new(&file.matches, &file.ignore)?),
+            (Format::Text, Some(_)) => {
+                return Err("ip = is for format = \"json\"; use <IP> in the text".to_string())
+            }
+            (Format::Json, Some(ip)) => Shape::Json(Json::new(ip, &file.matches, &file.ignore)?),
+            (Format::Json, None) => {
+                return Err("format = \"json\" needs ip =, the field with the address".to_string())
+            }
         };
         let filter = Self {
-            matches: compile(&file.matches)?,
-            ignore: compile(&file.ignore)?,
+            shape,
             description: file.description,
         };
 
@@ -165,12 +217,51 @@ impl Filter {
                 ));
             }
         }
-        for (pattern, text) in filter.matches.iter().zip(&file.matches) {
+        match &filter.shape {
+            Shape::Text(text) => text.attack(&file.matches, &file.examples)?,
+            Shape::Json(json) => {
+                if let Some(n) = json.untested(&file.examples) {
+                    return Err(format!(
+                        "no example with an ip fits match number {n}; add one"
+                    ));
+                }
+            }
+        }
+        Ok(filter)
+    }
+
+    /// The address that failed to log in, if this line says one did.
+    pub fn parse(&self, line: &str) -> Option<IpAddr> {
+        match &self.shape {
+            Shape::Text(text) => text.parse(line),
+            Shape::Json(json) => json.parse(line),
+        }
+    }
+}
+
+impl Text {
+    fn new(matches: &[toml::Value], ignore: &[toml::Value]) -> Result<Self, String> {
+        let compile = |patterns: &[toml::Value]| -> Result<Vec<Pattern>, String> {
+            let text = |p: &toml::Value| match p.as_str() {
+                Some(text) => Pattern::new(text),
+                None => Err(format!("{p}: fields need format = \"json\"")),
+            };
+            patterns.iter().map(text).collect()
+        };
+        Ok(Self {
+            matches: compile(matches)?,
+            ignore: compile(ignore)?,
+        })
+    }
+
+    /// Try to fool every pattern, with the examples as a start.
+    fn attack(&self, written: &[toml::Value], examples: &[Example]) -> Result<(), String> {
+        for (pattern, text) in self.matches.iter().zip(written) {
             let mut tried = false;
-            for example in &file.examples {
+            for example in examples {
                 if let (Some(ip), Some(_)) = (example.ip, pattern.address(&example.line)) {
                     tried = true;
-                    if let Some(forged) = filter.fooled_by(pattern, &example.line, ip) {
+                    if let Some(forged) = self.fooled_by(pattern, &example.line, ip) {
                         return Err(format!(
                             "a stranger could fool this filter into banning someone else, \
                              with a line like: {forged}"
@@ -179,10 +270,10 @@ impl Filter {
                 }
             }
             if !tried {
-                return Err(format!("no example with an ip fits \"{text}\"; add one"));
+                return Err(format!("no example with an ip fits {text}; add one"));
             }
         }
-        Ok(filter)
+        Ok(())
     }
 
     /// Play the attacker: put every piece of a genuine line that holds an
@@ -239,10 +330,9 @@ impl Filter {
         None
     }
 
-    /// The address that failed to log in, if this line says one did.
-    pub fn parse(&self, line: &str) -> Option<IpAddr> {
+    fn parse(&self, line: &str) -> Option<IpAddr> {
         let ip = self.matches.iter().find_map(|p| p.address(line))?;
-        let ignored = self.ignore.iter().any(|p| p.longest.is_match(line));
+        let ignored = self.ignore.iter().any(|p| p.fits(line));
         (!ignored).then_some(ip)
     }
 }
