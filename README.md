@@ -61,7 +61,7 @@ Checked on 2026-12-31 against each project's own documentation and source.
 "Not built in" means we found no such setting, not that it can't be scripted.
 Something wrong or out of date? [Open an issue](https://github.com/cybercoretech/vortexwall/issues).
 
-| | VortexWall 0.4 | [fail2ban](https://github.com/fail2ban/fail2ban) 1.1.1 | [fail2ban-rs](https://github.com/aejimmi/fail2ban-rs) 1.5.5 | [CrowdSec](https://docs.crowdsec.net) 1.8 | [SSHGuard](https://bitbucket.org/sshguard/sshguard) 2.6 |
+| | VortexWall 0.5 | [fail2ban](https://github.com/fail2ban/fail2ban) 1.1.1 | [fail2ban-rs](https://github.com/aejimmi/fail2ban-rs) 1.5.5 | [CrowdSec](https://docs.crowdsec.net) 1.8 | [SSHGuard](https://bitbucket.org/sshguard/sshguard) 2.6 |
 |---|---|---|---|---|---|
 | **Spares an address that logged in recently** | Yes, by default | Not built in | Not built in | Not built in | Not built in |
 | **Private networks** | Never banned, no setting can change it | You list them | You list them | Add-on whitelist (IPv4) | You list them |
@@ -72,8 +72,8 @@ Something wrong or out of date? [Open an issue](https://github.com/cybercoretech
 | **Longer bans for repeat offenders** | Yes | Setting | Yes | Setting | Yes |
 | **Shared blocklists** | Optional, download only | Can report bans to others | Planned | Yes, and shares the attacks you see unless you opt out | Not built in |
 | **Log formats included** | 5 | About 100 | 88 | Large online hub | SSH, mail, FTP, web and more |
-| **Active bans after a reboot** | Restored (from 0.5) | Restored | Restored | Restored | Only permanent ones |
-| **Ban notifications** | Email, ntfy, Discord, Slack, Telegram, Gotify, webhook (from 0.5) | Email and many more | Webhook | Slack, email and more | No |
+| **Active bans after a reboot** | Restored | Restored | Restored | Restored | Only permanent ones |
+| **Ban notifications** | Email, ntfy, Discord, Slack, Telegram, Gotify, webhook | Email and many more | Webhook | Slack, email and more | No |
 | **Runs on** | Linux with nftables and systemd | Linux, BSD, macOS | Linux with systemd | Linux, FreeBSD, Windows, Kubernetes | Linux, BSD, macOS |
 | **In distribution packages** | Not yet | Yes | Planned | Yes | Yes |
 
@@ -413,6 +413,7 @@ either way — it's all in the one table `--teardown` deletes.
 - [x] Persistent ban history across restarts (in-progress failure counts are still forgotten)
 - [x] Restore active bans after a reboot
 - [x] Ban notifications
+- [x] Import of fail2ban's settings
 
 ## 📄 License
 
