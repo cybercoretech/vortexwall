@@ -6,7 +6,7 @@ use crate::detector;
 use crate::engine::{Action, Engine, Seen};
 use crate::net::Net;
 use crate::state::State;
-use chrono::{DateTime, Local, NaiveDateTime};
+use jiff::{civil, tz::TimeZone, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::process::{Command, Stdio};
@@ -83,12 +83,17 @@ fn journal_entry(raw: &[u8]) -> Option<(u64, String)> {
 fn line_time(line: &str) -> Option<u64> {
     let mut brackets = line.split('[').skip(1).filter_map(|s| s.split(']').next());
     let when = brackets.find_map(|text| {
-        if let Ok(t) = DateTime::parse_from_str(text, "%d/%b/%Y:%H:%M:%S %z") {
-            return Some(t.timestamp());
+        if let Ok(t) = Timestamp::strptime("%d/%b/%Y:%H:%M:%S %z", text) {
+            return Some(t.as_second());
         }
-        let local = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f").ok()?;
-        let local = local.and_local_timezone(Local).earliest()?;
-        Some(local.timestamp())
+        let local = civil::DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", text).ok()?;
+        Some(
+            local
+                .to_zoned_datetime(TimeZone::system())
+                .ok()?
+                .timestamp()
+                .as_second(),
+        )
     })?;
     when.try_into().ok()
 }

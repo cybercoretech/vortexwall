@@ -76,12 +76,12 @@ fn log_files_are_read_with_their_own_times() {
         line_time(r#"1.2.3.4 - bob [31/Dec/2026:23:05:03 +0100] "GET / HTTP/1.1" 401 1"#),
         Some(1_798_754_703)
     );
-    let now = Local::now();
+    let now = jiff::ZonedDateTime::now();
     let line = format!(
         "[{}][vaultwarden::api][ERROR] x",
-        now.format("%Y-%m-%d %H:%M:%S%.3f")
+        now.strftime("%Y-%m-%d %H:%M:%S%.3f")
     );
-    assert_eq!(line_time(&line), Some(now.timestamp() as u64));
+    assert_eq!(line_time(&line), Some(now.timestamp().as_second() as u64));
     assert_eq!(line_time("bad login [bob] from 1.2.3.4"), None);
 }
 

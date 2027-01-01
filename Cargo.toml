@@ -14,8 +14,8 @@ serde_json = "1"
 toml = "0.8"
 regex = "1"
 # The terminal interface.
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 cybercore = { version = "0.8", default-features = false, features = ["fs"] }
+jiff = { version = "1.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 
 [[bin]]

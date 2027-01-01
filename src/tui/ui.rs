@@ -4,7 +4,7 @@
 use super::app::{App, Dialog, Near, Tab, Tone, HOURS, TABS};
 use super::system::{Mode, Private};
 use crate::state::{duration, printable};
-use chrono::{Local, TimeZone};
+use jiff::{tz::TimeZone, Timestamp};
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -223,8 +223,12 @@ fn with_bottom(area: Rect, n: u16) -> [Rect; 2] {
 
 fn clock(at: u64, format: &str) -> String {
     let at = i64::try_from(at).ok();
-    let time = at.and_then(|at| Local.timestamp_opt(at, 0).earliest());
-    time.map_or(String::new(), |t| t.format(format).to_string())
+    let time = at.and_then(|at| Timestamp::from_second(at).ok());
+    time.map_or(String::new(), |t| {
+        t.to_zoned_datetime(TimeZone::system())
+            .strftime(format)
+            .to_string()
+    })
 }
 
 fn minutes(secs: u64) -> String {
@@ -961,4 +965,20 @@ fn draw_dialog(frame: &mut Frame, app: &App, t: &Theme, dialog: Dialog, area: Re
         .style(Style::new().fg(t.text).bg(t.bg))
         .title(Span::styled(format!(" {title} "), t.strong()));
     frame.render_widget(Paragraph::new(lines).block(block), place);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_shown_in_the_local_timezone() {
+        let date = std::process::Command::new("date")
+            .env("LC_ALL", "C")
+            .args(["-d", "@1798754703", "+%H:%M:%S %b %-d"])
+            .output()
+            .unwrap();
+        let expected = String::from_utf8(date.stdout).unwrap();
+        assert_eq!(clock(1_798_754_703, "%H:%M:%S %b %-d"), expected.trim());
+    }
 }
