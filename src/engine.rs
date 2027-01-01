@@ -91,6 +91,8 @@ pub struct Engine {
     recent_bans: VecDeque<u64>,
     /// Scans that were reported, and when.
     scans: HashMap<Net, u64>,
+    /// What `allowlist_names` stands for now.
+    named: Vec<Net>,
 }
 
 impl Engine {
@@ -116,6 +118,7 @@ impl Engine {
             state,
             recent_bans: VecDeque::new(),
             scans: HashMap::new(),
+            named: Vec::new(),
         }
     }
 
@@ -210,7 +213,7 @@ impl Engine {
         line: &str,
         now: u64,
     ) -> Option<Action> {
-        if self.cfg.allowlist.iter().any(|net| net.contains(&event.ip)) {
+        if self.allowlist().any(|net| net.contains(&event.ip)) {
             return None;
         }
         let block = self.block(event.ip);
@@ -243,7 +246,7 @@ impl Engine {
     pub fn never_blocked(&self, by_hand: &[Net], now: u64) -> Vec<Net> {
         let mut nets = self.trusted_logins(now);
         nets.retain(|net| !by_hand.iter().any(|blocked| blocked.overlaps(net)));
-        nets.extend(&self.cfg.allowlist);
+        nets.extend(self.allowlist());
         nets
     }
 
@@ -251,7 +254,7 @@ impl Engine {
         if detector::is_never_bannable(&event.ip) {
             return Some(Action::Protected(event.ip));
         }
-        if self.cfg.allowlist.iter().any(|net| net.contains(&event.ip)) {
+        if self.allowlist().any(|net| net.contains(&event.ip)) {
             return None;
         }
 
@@ -365,7 +368,16 @@ impl Engine {
     }
 
     pub fn is_allowlisted(&self, net: &Net) -> bool {
-        self.cfg.allowlist.iter().any(|a| a.overlaps(net))
+        self.allowlist().any(|a| a.overlaps(net))
+    }
+
+    fn allowlist(&self) -> impl Iterator<Item = &Net> {
+        self.cfg.allowlist.iter().chain(&self.named)
+    }
+
+    /// What `allowlist_names` stands for from now on.
+    pub fn allow_names(&mut self, nets: Vec<Net>) {
+        self.named = nets;
     }
 
     fn trust(&mut self, ip: IpAddr, when: u64) {

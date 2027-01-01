@@ -1,4 +1,5 @@
 use crate::blocklist;
+use crate::names;
 use crate::net::Net;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -125,6 +126,20 @@ pub const PORT_SCAN: &str = "port-scan";
 const SCAN_THRESHOLD: usize = 5;
 const SCAN_WINDOW_SECS: u64 = 60;
 
+/// fail2ban has names and addresses in one list, so say where names go here.
+fn addresses<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Net>, D::Error> {
+    let entries = Vec::<String>::deserialize(input)?;
+    let parsed = entries.iter().map(|entry| {
+        entry.parse().map_err(|why| match names::check(entry) {
+            Ok(()) => format!("\"{entry}\" is a name: put it in allowlist_names"),
+            Err(_) => why,
+        })
+    });
+    parsed
+        .collect::<Result<_, _>>()
+        .map_err(serde::de::Error::custom)
+}
+
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct AppConfig {
@@ -160,8 +175,11 @@ pub struct AppConfig {
     /// Extra IPs/CIDRs to never ban, on top of the hardcoded loopback and
     /// private-range exclusion (see `detector::is_never_bannable`, which
     /// cannot be overridden by this config either way).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "addresses")]
     pub allowlist: Vec<Net>,
+    /// The same for names, whose addresses can change. See `names`.
+    #[serde(default)]
+    pub allowlist_names: Vec<String>,
     /// Blocklists to use: shared ones (see `blocklist::SOURCES`), files and
     /// web addresses. None by default.
     #[serde(default)]
@@ -275,6 +293,9 @@ pub fn validate(cfg: &AppConfig) -> Result<(), String> {
     }
     for name in &cfg.blocklists {
         blocklist::list(name)?;
+    }
+    for name in &cfg.allowlist_names {
+        names::check(name)?;
     }
     Ok(())
 }
@@ -421,6 +442,16 @@ mod tests {
         );
         let err = toml::from_str::<AppConfig>(r#"allowlist = ["198.51.100.0/240"]"#).unwrap_err();
         assert!(err.to_string().contains("198.51.100.0/240"), "{err}");
+    }
+
+    #[test]
+    fn names_go_in_a_list_of_their_own() {
+        let cfg: AppConfig = toml::from_str("allowlist_names = ['home.example.com']").unwrap();
+        assert_eq!(validate(&cfg), Ok(()));
+        let typo: AppConfig = toml::from_str("allowlist_names = ['198.51.100.7']").unwrap();
+        assert!(validate(&typo).unwrap_err().contains("allowlist"));
+        let err = toml::from_str::<AppConfig>("allowlist = ['home.example.com']").unwrap_err();
+        assert!(err.to_string().contains("allowlist_names"), "{err}");
     }
 
     #[test]

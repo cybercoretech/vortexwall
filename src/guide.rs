@@ -6,7 +6,7 @@ use crate::engine::{self, Seen};
 use crate::filter::{self, Filter};
 use crate::import::{self, systemd_has, APPS};
 use crate::net::Net;
-use crate::{blocklist, detector, history, unit_is, unix_now};
+use crate::{blocklist, detector, history, names, unit_is, unix_now};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -326,7 +326,8 @@ fn questions(
         }
     };
 
-    let allowed = choose_allowed(machine, input, out)?;
+    let (allowed, names) = choose_allowed(machine, input, out)?;
+    let names: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
     let allowed: Vec<String> = allowed.iter().map(|net| format!("\"{net}\"")).collect();
 
     writeln!(
@@ -349,8 +350,9 @@ fn questions(
     Ok(format!(
         "# Made by vortexwall --guided-setup. config.example.toml explains every setting.\n\n\
          threshold = {threshold}\nwindow_secs = {window}\nban_secs = {ban}\n\
-         allowlist = [{}]\nblocklists = [{}]\n{none}{watches}",
+         allowlist = [{}]\nallowlist_names = [{}]\nblocklists = [{}]\n{none}{watches}",
         allowed.join(", "),
+        names.join(", "),
         lists.join(", ")
     ))
 }
@@ -424,12 +426,13 @@ fn choose_allowed(
     machine: &Machine,
     input: &mut impl BufRead,
     out: &mut impl Write,
-) -> io::Result<BTreeSet<Net>> {
+) -> io::Result<(BTreeSet<Net>, Vec<String>)> {
     let mut allowed = BTreeSet::new();
     writeln!(
         out,
         "\nYour home network is never banned, and neither is an address that logged in\n\
-         over SSH in the last 30 days."
+         over SSH in the last 30 days. You can add addresses (203.0.113.5), ranges\n\
+         (203.0.113.0/24), and names for an address that changes (home.example.com)."
     )?;
     if let Some(client) = machine.client {
         writeln!(
@@ -446,25 +449,31 @@ fn choose_allowed(
         }
     }
     loop {
-        let question = "Other addresses or ranges to never ban, with commas [none]:";
-        match addresses(&ask(input, out, question)?) {
-            Ok(nets) => {
+        let question = "Others to never ban, with commas [none]:";
+        match never_ban(&ask(input, out, question)?) {
+            Ok((nets, names)) => {
                 allowed.extend(nets);
-                return Ok(allowed);
+                return Ok((allowed, names));
             }
             Err(why) => writeln!(out, "{why}")?,
         }
     }
 }
 
-fn addresses(text: &str) -> Result<Vec<Net>, String> {
-    let parts = text.split([',', ' ']).filter(|part| !part.is_empty());
-    parts
-        .map(|part| match part.parse::<Net>()? {
-            net if net.is_huge() => Err(format!("{net} is too big a part of the internet")),
-            net => Ok(net),
-        })
-        .collect()
+/// Addresses and ranges, and names.
+fn never_ban(text: &str) -> Result<(Vec<Net>, Vec<String>), String> {
+    let (mut nets, mut names) = (Vec::new(), Vec::new());
+    for part in text.split([',', ' ']).filter(|part| !part.is_empty()) {
+        match part.parse::<Net>() {
+            Ok(net) if net.is_huge() => {
+                return Err(format!("{net} is too big a part of the internet"));
+            }
+            Ok(net) => nets.push(net),
+            Err(_) if names::check(part).is_ok() => names.push(part.to_string()),
+            Err(why) => return Err(why),
+        }
+    }
+    Ok((nets, names))
 }
 
 /// Write the config, and return where the old one went.
@@ -573,9 +582,15 @@ pub fn run(path: Option<&Path>) -> Result<(), String> {
     }
     let_service_read(&cfg, Path::new("/etc/systemd/system")).map_err(text)?;
     systemctl(&["daemon-reload"])?;
-    if cfg.blocklists.iter().any(|name| !name.starts_with('/')) {
-        systemctl(&["enable", "--quiet", "--now", "vortexwall-blocklists.timer"])?;
-        systemctl(&["start", "--no-block", "vortexwall-blocklists.service"])?;
+    let download = cfg.blocklists.iter().any(|name| !name.starts_with('/'));
+    for (wanted, unit) in [
+        (download, "vortexwall-blocklists"),
+        (!cfg.allowlist_names.is_empty(), "vortexwall-names"),
+    ] {
+        if wanted {
+            systemctl(&["enable", "--quiet", "--now", &format!("{unit}.timer")])?;
+            systemctl(&["start", "--no-block", &format!("{unit}.service")])?;
+        }
     }
     start(input, out)
 }

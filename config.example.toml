@@ -16,6 +16,10 @@ ban_reset_days = 30   # quiet days after a ban before starting over
 # e.g. ["198.51.100.7", "203.0.113.0/24", "2001:db8::/48"]
 allowlist = []
 
+# The same for an address that changes, by its name, e.g. ["home.example.com"].
+# Looked up every 5 minutes: systemctl enable --now vortexwall-names.timer
+allowlist_names = []
+
 # Lockout guard: an address that logged in successfully within this many days
 # is not banned automatically. 0 turns it off. An attacker sharing that
 # address (same office, same VPN) is spared too.

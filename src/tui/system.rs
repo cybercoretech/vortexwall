@@ -3,7 +3,7 @@
 use crate::config::{self, AppConfig};
 use crate::net::Net;
 use crate::state::{duration, printable, State};
-use crate::{blocked, blocklist, nft, state, unix_now};
+use crate::{blocked, blocklist, names, nft, state, unix_now};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -35,6 +35,8 @@ pub struct Private {
     pub paused_until: Option<u64>,
     pub state: Result<State, String>,
     pub lists: Vec<List>,
+    /// What the names on the allowlist stand for.
+    pub names: Vec<(String, Result<names::Found, String>)>,
     /// Blocked for good, by hand.
     pub blocked: Result<Vec<blocked::Entry>, String>,
 }
@@ -112,6 +114,7 @@ fn look_closer(cfg: &AppConfig, by_hand: &Path) -> Private {
                 }
             })
             .collect(),
+        names: names::status(&cfg.allowlist_names, &dir, now),
         blocked: blocked::read(by_hand),
     }
 }
@@ -216,6 +219,27 @@ fn add_private(enforcing: bool, private: &Private, add: &mut dyn FnMut(Check, &s
             ),
         };
         add(check, &list.name, text);
+    }
+    for (name, found) in &private.names {
+        let (check, text) = match found {
+            Ok(found) => match unix_now().saturating_sub(found.at) {
+                // Asked every five minutes.
+                age @ 3600.. => (
+                    Check::Problem,
+                    format!(
+                        "no answer for {}, was {}",
+                        duration(age),
+                        names::list(&found.ips)
+                    ),
+                ),
+                _ => (
+                    Check::Ok,
+                    format!("never banned, now {}", names::list(&found.ips)),
+                ),
+            },
+            Err(why) => (Check::Problem, why.clone()),
+        };
+        add(check, name, text);
     }
 }
 

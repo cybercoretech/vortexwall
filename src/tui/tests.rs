@@ -47,6 +47,7 @@ fn as_root(bans: &[(&str, u32)]) -> Private {
         paused_until: None,
         state: Ok(state),
         lists: vec![],
+        names: vec![],
         blocked: Ok(vec![]),
     }
 }

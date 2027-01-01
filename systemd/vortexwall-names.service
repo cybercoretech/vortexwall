@@ -1,0 +1,32 @@
+[Unit]
+Description=VortexWall — look up the names on the allowlist
+Documentation=https://github.com/cybercoretech/vortexwall
+Wants=network-online.target
+After=network-online.target
+
+# Like vortexwall-blocklists: this service can reach the internet but has no
+# power over the firewall. It only writes down addresses for the daemon.
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=vortexwall
+CacheDirectory=vortexwall
+ExecStart=/usr/local/bin/vortexwall --update-names
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryDenyWriteExecute=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictNamespaces=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+SystemCallArchitectures=native

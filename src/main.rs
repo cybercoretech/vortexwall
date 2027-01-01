@@ -11,6 +11,7 @@ mod import;
 mod json;
 mod lifts;
 mod lines;
+mod names;
 mod net;
 mod nft;
 mod notify;
@@ -135,6 +136,10 @@ struct Args {
     /// vortexwall-blocklists.timer once a day.
     #[arg(long)]
     update_blocklists: bool,
+    /// Look up the addresses of allowlist_names in the config and exit. Run by
+    /// vortexwall-names.timer every five minutes.
+    #[arg(long)]
+    update_names: bool,
 
     /// Send a message about every new ban, until stopped. Run by
     /// vortexwall-notify.service.
@@ -366,6 +371,16 @@ fn check(args: &Args) -> io::Result<()> {
             }
         }
     }
+    for (name, found) in names::status(&cfg.allowlist_names, &blocklist::default_dir(), unix_now())
+    {
+        match found {
+            Ok(found) => println!(
+                "[check] never banned: {name}, now {}",
+                names::list(&found.ips)
+            ),
+            Err(why) => println!("[check] never banned: {name}: {why}"),
+        }
+    }
     let by_hand = blocked::read(&blocked::path(args.config.as_deref())).map_err(invalid)?;
     if !by_hand.is_empty() {
         println!("[check] blocked by hand: {} listed", by_hand.len());
@@ -386,10 +401,33 @@ fn update_blocklists(args: &Args) -> io::Result<()> {
     }
 }
 
+fn update_names(args: &Args) -> io::Result<()> {
+    let (cfg, _) = load_config(args, false)?;
+    if cfg.allowlist_names.is_empty() {
+        println!("[names] none in the config, nothing to look up");
+        return Ok(());
+    }
+    let (names, dir) = (&cfg.allowlist_names, blocklist::default_dir());
+    match names::update(names, &dir, unix_now(), names::resolve)? {
+        0 => Ok(()),
+        failed => Err(io::Error::other(format!("{failed} name(s) have no answer"))),
+    }
+}
+
+/// The config, with what its names stand for now in the allowlist. For a
+/// single look: the daemon keeps them apart, because they change.
+fn load_with_names(args: &Args) -> io::Result<(config::AppConfig, Vec<Reader>)> {
+    let (mut cfg, readers) = load_config(args, false)?;
+    let (dir, prefix) = (blocklist::default_dir(), cfg.ipv6_prefix);
+    let (nets, _) = names::load(&cfg.allowlist_names, &dir, unix_now(), prefix);
+    cfg.allowlist.extend(nets);
+    Ok((cfg, readers))
+}
+
 /// Every reason an address is blocked, or was.
 fn why(args: &Args, ip: IpAddr) -> Result<Reasons, String> {
     let ban = State::load(&state::default_path())?.find(&ip);
-    let (cfg, _) = load_config(args, false).map_err(|e| e.to_string())?;
+    let (cfg, _) = load_with_names(args).map_err(|e| e.to_string())?;
     let mut by_hand = blocked::read(&blocked::path(args.config.as_deref()))?;
     by_hand.retain(|entry| entry.net.contains(&ip));
     let dir = blocklist::default_dir();
@@ -445,12 +483,22 @@ fn check_json(args: &Args) -> Result<Value, String> {
             "error": list.as_ref().err().or(trusted.as_ref().err()),
         })
     });
+    let dir = blocklist::default_dir();
+    let names = names::status(&cfg.allowlist_names, &dir, unix_now());
+    let names = names.iter().map(|(name, found)| {
+        json!({
+            "name": name,
+            "addresses": found.as_ref().ok().map(|f| &f.ips),
+            "error": found.as_ref().err(),
+        })
+    });
     let by_hand = blocked::read(&blocked::path(args.config.as_deref()))?;
     Ok(json::answer(
         true,
         json!({
             "watch": watches.collect::<Value>(),
             "blocklists": lists.collect::<Value>(),
+            "allowlist_names": names.collect::<Value>(),
             "blocked": by_hand.len(),
         }),
     ))
@@ -516,7 +564,7 @@ fn block_or_unblock(args: &Args) -> Result<String, String> {
         return blocked::remove(&path, net);
     }
     let net = args.block.ok_or("nothing to block")?;
-    let (cfg, _) = load_config(args, false).map_err(|e| e.to_string())?;
+    let (cfg, _) = load_with_names(args).map_err(|e| e.to_string())?;
     blocked::add(&path, &cfg, net, &args.note, args.force)
 }
 
@@ -588,6 +636,7 @@ async fn run_daemon(args: Args) -> io::Result<()> {
         println!("[DRY-RUN] blocklists are chosen but not applied");
     }
     let mut upkeep = tokio::time::interval(UPKEEP_INTERVAL);
+    let mut unknown_names = Vec::new();
     let mut saved = loaded;
     let mut save = |state: &State| {
         if args.dry_run || *state == saved {
@@ -604,6 +653,14 @@ async fn run_daemon(args: Args) -> io::Result<()> {
             report = reports.recv() => report.ok_or_else(stopped)?,
             _ = upkeep.tick() => {
                 engine.prune(unix_now());
+                let dir = blocklist::default_dir();
+                let (nets, problems) =
+                    names::load(&cfg.allowlist_names, &dir, unix_now(), cfg.ipv6_prefix);
+                engine.allow_names(nets);
+                if problems != unknown_names {
+                    problems.iter().for_each(|p| eprintln!("[names] {p}"));
+                    unknown_names = problems;
+                }
                 if !args.dry_run {
                     engine.forgive(&lifts::take(&state_dir));
                     let checked = firewall::check_table(&mut firewall, &mut engine)
@@ -721,9 +778,11 @@ async fn run(args: Args) -> ExitCode {
         };
     }
 
-    if args.check || args.update_blocklists {
+    if args.check || args.update_blocklists || args.update_names {
         let done = if args.check {
             check(&args)
+        } else if args.update_names {
+            update_names(&args)
         } else {
             update_blocklists(&args)
         };
