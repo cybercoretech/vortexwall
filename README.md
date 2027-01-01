@@ -39,6 +39,7 @@ gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercor
 - Watches failed logins on `sshd` and 18 other programs, from web and mail servers to Nextcloud, Jellyfin and Home Assistant, in the systemd journal, a log file or a container
 - **Your own filters** — plain text with placeholders, no regex. A filter that a made-up username could fool is refused
 - **Bots probing your website** (optional) — bans whoever keeps asking for `/.env`, `/wp-login.php` and other things you don't have
+- **Port scans** (optional) — bans strangers who try many ports, and tells you when a device on your own network does
 - **Block for good** — an address or a whole range, with a note, by command or from a ban in the terminal interface
 - **Blocklists** (optional) — addresses others already caught, or lists of your own as a file or web address. Download-only: nothing is ever sent
 - Sliding-window per-IP failure tracking — N failed logins within a window. sshd logs several lines per bad login; it still counts once
@@ -266,6 +267,41 @@ don't count. Caddy logs that header on its own. For nginx, Apache and Traefik
 it takes [one line](docs/apps.md#any-website-bots-looking-for-holes). Without
 it, only pages that don't hide where they link from are recognized. Browsers
 send the header over HTTPS only.
+
+### Port scans
+
+Someone looking for a way in tries one port after another. `ufw` refuses those
+connections and has the kernel log them, and the `port-scan` filter reads that.
+It is off until you add it, and needs no service or file:
+
+```toml
+[[watch]]
+filter = "port-scan"
+# threshold = 5        # different ports...
+# window_secs = 60     # ...within this time
+# ban_secs = 3600
+# alert_only = true    # send a message, never ban
+```
+
+- **Strangers are banned,** like after failed logins.
+- **Your own network is only reported,** because private addresses are never
+  banned. So is anyone who logged in over SSH recently. You get
+  `[scan] 192.168.1.20 tried 5 ports within 1m` in the log, and a notification
+  if you turned those on, at most once an hour per address.
+- **If you run a scanner yourself,** put its address in `allowlist`.
+
+Good to know:
+
+- It needs `ufw` with logging on (`sudo ufw logging low`, the default).
+- `ufw` logs about ten refused packets in one go and then three a minute. Keep
+  `threshold` below ten. A slow scan, or one during a lot of other refused
+  traffic, can go unnoticed.
+- Only refused TCP connections count, not UDP, and not ports you opened.
+- **The sender of a single packet can be made up.** On a server that is directly
+  on the internet, someone could get an address banned that isn't theirs. Put
+  addresses you depend on, like your DNS server, in `allowlist`, or use
+  `alert_only`. Behind a home router that forwards nothing, strangers can't
+  reach you to try.
 
 ### Your own filters
 
@@ -497,7 +533,7 @@ vortexwall --health --json | jq '.checks[] | select(.status == "problem")'
 | `--bans` | `bans`, each with `net`, `until`, `banned_at`, `times` and `source`; `blocked`, each with `net` and `note`; `paused_until` |
 | `--why <ip>` | `ban` with the log lines in `evidence`, and `active` if it still runs; `by_hand`; `lists`; `allowlisted` |
 | `--health` | `mode` (`enforcing`, `dry-run` or `stopped`), the number of `bans` and `blocked`, `paused_until`, and `checks` with a `status` of `ok`, `problem` or `unknown` |
-| `--check` | `watch` with the limits for each log, `blocklists`, `blocked` |
+| `--check` | `watch` with the limits for each log and `alert_only`, `blocklists`, `blocked` |
 
 Every answer is one line with `version` and `ok`. If something went wrong, `ok`
 is `false`, the command fails, and `error` says why. Times are seconds since
@@ -584,6 +620,7 @@ either way — it's all in the one table `--teardown` deletes.
 - [x] Restore active bans after a reboot
 - [x] Ban notifications
 - [x] Import of fail2ban's settings
+- [x] Port scans
 
 ## 📄 License
 

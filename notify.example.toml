@@ -38,7 +38,8 @@ topic = "change-me-to-something-long-and-random"
 # url = "https://gotify.example.org"
 # token = "..."
 
-# Anything else: a JSON POST with "title", "message" and a list of "bans".
+# Anything else: a JSON POST with "title", "message" and lists of "bans" and
+# "scans" (port scans that were not a ban).
 # [[send]]
 # type = "webhook"
 # url = "https://example.org/hook"

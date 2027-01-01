@@ -7,7 +7,49 @@ fn event(net: &str, at: u64) -> Event {
         secs: 3600,
         source: "sshd".to_string(),
         times: 1,
+        scan: false,
     }
+}
+
+fn scan(net: &str) -> Event {
+    Event {
+        secs: 0,
+        source: "kernel log".to_string(),
+        scan: true,
+        ..event(net, 0)
+    }
+}
+
+#[test]
+fn scans_are_told_apart_from_bans() {
+    let all = settings(SLACK);
+    let only = all.message(vec![scan("192.168.88.10")]);
+    assert_eq!(
+        only.title,
+        "VortexWall saw 1 address scanning ports on web1"
+    );
+    assert_eq!(only.text, "192.168.88.10 tried many ports (not banned)");
+    let both = all.message(vec![event("198.51.100.1", 0), scan("192.168.88.10")]);
+    assert_eq!(
+        both.title,
+        "VortexWall banned 1 address and saw 1 scanning ports on web1"
+    );
+
+    // Programs reading "bans" must not take a scan for one.
+    let hook = settings("[[send]]\ntype = \"webhook\"\nurl = \"https://example.org\"");
+    let request = hook.send[0].request(&both).unwrap().replace('\\', "");
+    let (bans, scans) = request.split_once("\"scans\":").unwrap();
+    assert!(bans.contains("198.51.100.1\",\"secs") && !bans.contains("\"net\":\"192.168"));
+    assert!(scans.contains("\"net\":\"192.168.88.10\""), "{scans}");
+}
+
+#[test]
+fn events_written_by_an_older_version_still_work() {
+    let old = r#"{"at":1,"net":"198.51.100.1","secs":3600,"source":"sshd","times":1}"#;
+    assert_eq!(
+        serde_json::from_str::<Event>(old).unwrap(),
+        event("198.51.100.1", 1)
+    );
 }
 
 fn settings(text: &str) -> Settings {
