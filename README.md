@@ -99,6 +99,30 @@ by hook priority. VortexWall's `prerouting` chain runs at priority `-300`
 (the "raw" tier), ahead of `ufw`'s filter-tier rules — a banned IP is
 dropped before it's even connection-tracked.
 
+## 🔁 Switching from fail2ban
+
+One command reads your fail2ban settings and writes a VortexWall config. It
+changes nothing and doesn't stop fail2ban:
+
+```bash
+sudo vortexwall --import-fail2ban > config.toml
+```
+
+It carries over your limits, ban times, ignored addresses, and the jails for
+SSH, Postfix, Dovecot, nginx logins and Vaultwarden. Everything it can't carry
+over is listed on your screen, with what to do about it. Then:
+
+1. Read the list, and change `config.toml` where needed.
+2. Put it in place: `sudo install -D -m 644 config.toml /etc/vortexwall/config.toml`
+3. Check it: `sudo vortexwall --check`. Then see in `sudo vortexwall --tui`,
+   under Replay, who it would have banned on your own logs.
+4. Start VortexWall in watch-only mode ([As a service](#as-a-service)). It can
+   run next to fail2ban.
+5. Happy with it? Turn fail2ban off, then VortexWall on:
+   `sudo systemctl disable --now fail2ban && sudo vortexwall-toggle try`
+
+If a jail you rely on isn't carried over, keep fail2ban running for it.
+
 ## ⚙️ Configuration
 
 `/etc/vortexwall/config.toml` (what the service reads), or
@@ -305,6 +329,7 @@ vortexwall                        # real enforcement — needs CAP_NET_ADMIN (or
 | `--unban <ip>` | Lift the ban covering this address immediately |
 | `--why <ip>` | Show the log lines behind an address's latest ban (needs root) |
 | `--check` | Check the config and every filter in it, and exit |
+| `--import-fail2ban [dir]` | Print a config made from fail2ban's settings, and say what couldn't be carried over |
 | `--update-blocklists` | Download the chosen blocklists and exit (the timer does this) |
 | `--test-notify` | Send a test message to every place in `notify.toml` (needs root) |
 | `--teardown` | **Remove the entire table** — every rule, every ban, gone |

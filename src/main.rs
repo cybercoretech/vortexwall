@@ -5,6 +5,7 @@ mod engine;
 mod filter;
 mod firewall;
 mod history;
+mod import;
 mod lifts;
 mod net;
 mod nft;
@@ -86,6 +87,12 @@ struct Args {
     /// Check the config and every filter it uses, and exit.
     #[arg(long)]
     check: bool,
+
+    /// Print a config made from fail2ban's settings, and say what couldn't be
+    /// carried over. Changes nothing. Reads /etc/fail2ban unless you give
+    /// another directory.
+    #[arg(long, value_name = "DIR", num_args = 0..=1, default_missing_value = "/etc/fail2ban")]
+    import_fail2ban: Option<PathBuf>,
 
     /// Download the shared blocklists chosen in the config and exit. Run by
     /// vortexwall-blocklists.timer once a day.
@@ -563,6 +570,16 @@ async fn main() -> ExitCode {
             Ok(code) => ExitCode::from(code as u8),
             Err(e) => {
                 eprintln!("[admin] error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if let Some(dir) = &args.import_fail2ban {
+        return match import::run(dir) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[import] {e}");
                 ExitCode::FAILURE
             }
         };
