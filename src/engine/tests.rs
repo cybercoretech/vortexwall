@@ -206,8 +206,8 @@ fn failures_from_other_services_add_up_with_sshd() {
     let mut e = engine("threshold = 3");
     let ip = BAD.parse().unwrap();
     assert!(e.handle(&failed(BAD, 1), NOW).is_none());
-    assert!(e.failed_login(ip, "nginx line", NOW).is_none());
-    match e.failed_login(ip, "nginx line", NOW) {
+    assert!(e.take(0, &Seen::Failed(ip), "nginx line", NOW).is_none());
+    match e.take(0, &Seen::Failed(ip), "nginx line", NOW) {
         Some(Action::Ban(ban)) => assert_eq!(ban.evidence.len(), 3),
         other => panic!("expected a ban, got {other:?}"),
     }
@@ -299,4 +299,52 @@ fn a_damaged_history_can_not_ban_a_private_address() {
     }
     let e = Engine::new(toml::from_str("").unwrap(), state);
     assert_eq!(e.active_bans(NOW), vec![(net(BAD), 3600)]);
+}
+
+/// The second and third log share the general limits, the first has its own.
+const OWN: &str = "threshold = 3\n\
+    [[watch]]\nservice = 'web'\nfilter = 'nginx'\nthreshold = 2\nwindow_secs = 60\nban_secs = 120\n\
+    [[watch]]\nservice = 'sshd'\n\
+    [[watch]]\nservice = 'mail'\nfilter = 'postfix'";
+
+fn fail_on(e: &mut Engine, watch: usize, now: u64) -> Option<Action> {
+    e.take(watch, &Seen::Failed(BAD.parse().unwrap()), "", now)
+}
+
+#[test]
+fn a_log_with_its_own_limits_counts_on_its_own() {
+    let mut e = engine(OWN);
+    // One short everywhere: failures don't add up across the two counts.
+    assert!(fail_on(&mut e, 0, NOW).is_none());
+    assert!(fail_on(&mut e, 1, NOW).is_none());
+    assert!(fail_on(&mut e, 2, NOW).is_none());
+    // Its own window has passed, so this is the first failure again.
+    assert!(fail_on(&mut e, 0, NOW + 61).is_none());
+    match fail_on(&mut e, 0, NOW + 62) {
+        Some(Action::Ban(ban)) => assert_eq!(ban.secs, 120),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn logs_without_their_own_limits_add_up() {
+    let mut e = engine(OWN);
+    assert!(fail_on(&mut e, 1, NOW).is_none());
+    assert!(fail_on(&mut e, 2, NOW).is_none());
+    assert!(matches!(fail_on(&mut e, 1, NOW), Some(Action::Ban(_))));
+}
+
+#[test]
+fn a_ban_clears_every_count_and_repeats_are_remembered_across_logs() {
+    let mut e = engine(OWN);
+    assert!(fail_on(&mut e, 1, NOW).is_none());
+    let (_, secs) = ban(&mut e, BAD, NOW);
+    assert_eq!(secs, 120, "handle() is the first log");
+    for _ in 0..2 {
+        assert!(fail_on(&mut e, 1, NOW).is_none(), "started over");
+    }
+    match fail_on(&mut e, 1, NOW) {
+        Some(Action::Ban(ban)) => assert_eq!(ban.secs, 4 * 3600),
+        other => panic!("{other:?}"),
+    }
 }

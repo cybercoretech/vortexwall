@@ -268,14 +268,30 @@ fn load_config(args: &Args, enforce: bool) -> io::Result<(config::AppConfig, Vec
     Ok((cfg, readers))
 }
 
+/// The limits for one log, in words.
+fn limits(cfg: &config::AppConfig, watch: usize) -> String {
+    let limits = cfg.limits(watch);
+    let own = match cfg.watch.get(watch) {
+        Some(watch) if watch.has_own_limits() => ", counted apart from the other logs",
+        _ => "",
+    };
+    format!(
+        "{} within {} is a ban of {}{own}",
+        limits.threshold,
+        state::duration(limits.window_secs),
+        state::duration(limits.ban_secs)
+    )
+}
+
 fn check(args: &Args) -> io::Result<()> {
     let (cfg, readers) = load_config(args, false)?;
-    for (watch, reader) in cfg.watch.iter().zip(&readers) {
+    for (index, (watch, reader)) in cfg.watch.iter().zip(&readers).enumerate() {
         let what = match reader {
             Reader::Sshd => "sshd: failed SSH logins",
             Reader::Filter(filter) => &filter.description,
         };
         println!("[check] {}: {what}", watch.source());
+        println!("[check]   {}", limits(&cfg, index));
     }
     for name in &cfg.blocklists {
         let one = std::slice::from_ref(name);
@@ -310,6 +326,16 @@ async fn run_daemon(args: Args) -> io::Result<()> {
         args.dry_run,
         cfg.watch.iter().map(|w| w.source()).collect::<Vec<_>>()
     );
+
+    for (index, watch) in cfg.watch.iter().enumerate() {
+        if watch.has_own_limits() {
+            println!(
+                "[Configuration] {}: {}",
+                watch.source(),
+                limits(&cfg, index)
+            );
+        }
+    }
 
     let mut table_survived = false;
     if args.dry_run {
@@ -386,7 +412,7 @@ async fn run_daemon(args: Args) -> io::Result<()> {
             continue;
         };
         let now = unix_now();
-        match engine.take(&seen, &line, now) {
+        match engine.take(watch, &seen, &line, now) {
             None => {}
             Some(Action::Protected(ip)) => println!(
                 "[protected] {ip} had an auth failure but is loopback/private — never a ban candidate"
@@ -402,10 +428,11 @@ async fn run_daemon(args: Args) -> io::Result<()> {
             Some(Action::Ban(mut decision)) => {
                 decision.source = cfg.watch[watch].source();
                 let length = state::duration(decision.secs);
+                let threshold = cfg.limits(watch).threshold;
                 if args.dry_run {
                     println!(
-                        "[DRY-RUN] would ban {} for {length} (threshold {} reached)",
-                        decision.net, cfg.threshold
+                        "[DRY-RUN] would ban {} for {length} (threshold {threshold} reached)",
+                        decision.net
                     );
                     engine.confirm(&decision, now);
                     continue;
@@ -416,8 +443,8 @@ async fn run_daemon(args: Args) -> io::Result<()> {
                         engine.confirm(&decision, now);
                         save(engine.state());
                         println!(
-                            "[BANNED] {} for {length} (threshold {} reached)",
-                            decision.net, cfg.threshold
+                            "[BANNED] {} for {length} (threshold {threshold} reached)",
+                            decision.net
                         );
                         let record = engine.state().offenders.get(&decision.net);
                         notify::record(&decision, record.map_or(1, |r| r.times), now);

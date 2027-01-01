@@ -1,7 +1,7 @@
 //! The decisions: which log lines lead to which bans. No I/O and no clock —
 //! the caller passes the time in — so every rule here is plainly testable.
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, Limits};
 use crate::detector::{self, AuthEvent, FailureTracker, Kind};
 use crate::lifts::Lift;
 use crate::net::Net;
@@ -60,17 +60,50 @@ pub fn read_past_login(line: &str) -> Option<(IpAddr, u64)> {
     Some((detector::parse_login(message)?, when))
 }
 
+/// Failures of one log with its own limits, or of all logs without.
+struct Counter {
+    limits: Limits,
+    failures: FailureTracker,
+}
+
+/// An address with failures that could still lead to a ban.
+pub struct Standing {
+    pub net: Net,
+    /// Which count this is, for `Engine::failures`.
+    pub counter: usize,
+    pub failures: usize,
+    pub threshold: usize,
+}
+
 pub struct Engine {
     cfg: AppConfig,
-    tracker: FailureTracker,
+    /// The first is the shared one.
+    counters: Vec<Counter>,
+    /// The counter of each `[[watch]]`.
+    counter_of: Vec<usize>,
     state: State,
     recent_bans: VecDeque<u64>,
 }
 
 impl Engine {
     pub fn new(cfg: AppConfig, state: State) -> Self {
+        let counter = |limits: Limits| Counter {
+            failures: FailureTracker::new(limits.window_secs, limits.threshold, cfg.max_tracked),
+            limits,
+        };
+        let mut counters = vec![counter(cfg.general_limits())];
+        let mut counter_of = Vec::new();
+        for (index, watch) in cfg.watch.iter().enumerate() {
+            if watch.has_own_limits() {
+                counters.push(counter(cfg.limits(index)));
+                counter_of.push(counters.len() - 1);
+            } else {
+                counter_of.push(0);
+            }
+        }
         Self {
-            tracker: FailureTracker::new(cfg.window_secs, cfg.threshold, cfg.max_tracked),
+            counters,
+            counter_of,
             cfg,
             state,
             recent_bans: VecDeque::new(),
@@ -81,8 +114,32 @@ impl Engine {
         &self.state
     }
 
-    pub fn tracker(&self) -> &FailureTracker {
-        &self.tracker
+    /// Which count a log's failures go to.
+    pub fn counter(&self, watch: usize) -> usize {
+        self.counter_of.get(watch).copied().unwrap_or(0)
+    }
+
+    /// Failures counted so far, over all addresses and logs.
+    pub fn counted(&self) -> u64 {
+        self.counters.iter().map(|c| c.failures.counted).sum()
+    }
+
+    /// Failures of one address inside the window of one count.
+    pub fn failures(&self, counter: usize, net: &Net) -> usize {
+        let counter = self.counters.get(counter);
+        counter.map_or(0, |c| c.failures.failures(net))
+    }
+
+    /// Every address with failures inside a window.
+    pub fn standing(&self) -> impl Iterator<Item = Standing> + '_ {
+        self.counters.iter().enumerate().flat_map(|(counter, c)| {
+            c.failures.standing().map(move |(net, failures)| Standing {
+                net,
+                counter,
+                failures,
+                threshold: c.limits.threshold,
+            })
+        })
     }
 
     /// The range an address is counted and banned as.
@@ -93,30 +150,27 @@ impl Engine {
     /// Take in one line from sshd.
     #[cfg(test)]
     pub fn handle(&mut self, line: &str, now: u64) -> Option<Action> {
-        self.take(&read_sshd(line)?, line, now)
+        self.take(0, &read_sshd(line)?, line, now)
     }
 
-    /// Take in a line that was read before.
-    pub fn take(&mut self, seen: &Seen, line: &str, now: u64) -> Option<Action> {
+    /// Take in a line that was read before, from the log with this index.
+    pub fn take(&mut self, watch: usize, seen: &Seen, line: &str, now: u64) -> Option<Action> {
         match seen {
             Seen::Login(ip) => {
                 self.trust(*ip, now);
                 None
             }
-            Seen::Ssh(event) => self.count(event, line, now),
-            Seen::Failed(ip) => self.failed_login(*ip, line, now),
+            Seen::Ssh(event) => self.count(watch, event, line, now),
+            Seen::Failed(ip) => {
+                // Every line is an attempt of its own, so the port doesn't matter.
+                let event = AuthEvent {
+                    ip: *ip,
+                    port: 0,
+                    kind: Kind::Attempt,
+                };
+                self.count(watch, &event, line, now)
+            }
         }
-    }
-
-    /// Take in one failed login on any other service.
-    pub fn failed_login(&mut self, ip: IpAddr, line: &str, now: u64) -> Option<Action> {
-        // Every line is an attempt of its own, so the port doesn't matter.
-        let event = AuthEvent {
-            ip,
-            port: 0,
-            kind: Kind::Attempt,
-        };
-        self.count(&event, line, now)
     }
 
     /// What blocklists may not touch: the allowlist, and whoever logged in
@@ -127,7 +181,7 @@ impl Engine {
         self.cfg.allowlist.iter().chain(trusted).copied().collect()
     }
 
-    fn count(&mut self, event: &AuthEvent, line: &str, now: u64) -> Option<Action> {
+    fn count(&mut self, watch: usize, event: &AuthEvent, line: &str, now: u64) -> Option<Action> {
         if detector::is_never_bannable(&event.ip) {
             return Some(Action::Protected(event.ip));
         }
@@ -136,8 +190,11 @@ impl Engine {
         }
 
         let block = self.block(event.ip);
-        let evidence = self.tracker.record(block, event, line, now)?;
-        self.tracker.forget(&block);
+        let index = self.counter(watch);
+        let counter = self.counters.get_mut(index)?;
+        let evidence = counter.failures.record(block, event, line, now)?;
+        counter.failures.forget(&block);
+        let ban_secs = counter.limits.ban_secs;
 
         if self.is_trusted(&block, now) {
             return Some(Action::Spared(block));
@@ -156,9 +213,13 @@ impl Engine {
         } else {
             block
         };
+        // Lines still on their way mustn't add up to a second, longer ban.
+        for counter in &mut self.counters {
+            counter.failures.forget(&block);
+        }
         Some(Action::Ban(Ban {
             net,
-            secs: self.ban_length(&net, now),
+            secs: self.ban_length(&net, ban_secs, now),
             source: String::new(),
             evidence,
         }))
@@ -172,10 +233,10 @@ impl Engine {
         }
     }
 
-    fn ban_length(&self, net: &Net, now: u64) -> u64 {
+    fn ban_length(&self, net: &Net, ban_secs: u64, now: u64) -> u64 {
         let steps = &self.cfg.ban_growth;
         let step = (self.earlier_bans(net, now) as usize).min(steps.len() - 1);
-        self.cfg.ban_secs * u64::from(steps[step])
+        ban_secs * u64::from(steps[step])
     }
 
     /// A ban really happened: remember it, and why.
@@ -262,7 +323,9 @@ impl Engine {
 
     /// Drop everything too old to matter, and keep the history bounded.
     pub fn prune(&mut self, now: u64) {
-        self.tracker.prune(now);
+        for counter in &mut self.counters {
+            counter.failures.prune(now);
+        }
         let (reset, trust) = (
             self.cfg.ban_reset_days * DAY,
             self.cfg.trust_login_days * DAY,

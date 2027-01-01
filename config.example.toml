@@ -38,3 +38,5 @@ service = "sshd"    # systemd unit whose journal is watched ("ssh" on Debian/Ubu
 # [[watch]]
 # file = "/var/log/nginx/access.log"
 # filter = "nginx"
+# threshold = 20      # optional: threshold, window_secs and ban_secs for this
+# ban_secs = 600      # log only. Its failures are then counted on their own.

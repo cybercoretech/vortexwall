@@ -32,7 +32,7 @@ fn default_max_bans_per_minute() -> usize {
 const MAX_BAN_SECS: u64 = 365 * 86_400;
 
 /// One log to watch: a systemd unit's journal, or a file.
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct WatchConfig {
     pub service: Option<String>,
@@ -41,9 +41,26 @@ pub struct WatchConfig {
     /// the name of a file in `filters.d` next to the config.
     #[serde(default = "default_filter")]
     pub filter: String,
+    /// Limits for this log only. With any of them set, failures here are
+    /// counted apart from the other logs; what isn't set is the general one.
+    pub threshold: Option<usize>,
+    pub window_secs: Option<u64>,
+    pub ban_secs: Option<u64>,
+}
+
+/// What it takes to be banned, and for how long the first time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    pub threshold: usize,
+    pub window_secs: u64,
+    pub ban_secs: u64,
 }
 
 impl WatchConfig {
+    pub fn has_own_limits(&self) -> bool {
+        self.threshold.is_some() || self.window_secs.is_some() || self.ban_secs.is_some()
+    }
+
     /// For messages: the unit or file being watched.
     pub fn source(&self) -> String {
         match (&self.service, &self.file) {
@@ -108,9 +125,30 @@ pub struct AppConfig {
 fn default_watch() -> Vec<WatchConfig> {
     vec![WatchConfig {
         service: Some("sshd".to_string()),
-        file: None,
         filter: default_filter(),
+        ..WatchConfig::default()
     }]
+}
+
+impl AppConfig {
+    /// The limits every log shares unless it has its own.
+    pub fn general_limits(&self) -> Limits {
+        Limits {
+            threshold: self.threshold,
+            window_secs: self.window_secs,
+            ban_secs: self.ban_secs,
+        }
+    }
+
+    /// The limits for one `[[watch]]`.
+    pub fn limits(&self, watch: usize) -> Limits {
+        let general = self.general_limits();
+        self.watch.get(watch).map_or(general, |own| Limits {
+            threshold: own.threshold.unwrap_or(general.threshold),
+            window_secs: own.window_secs.unwrap_or(general.window_secs),
+            ban_secs: own.ban_secs.unwrap_or(general.ban_secs),
+        })
+    }
 }
 
 /// Where a config may live, most trusted first. The system-wide file wins so
@@ -147,24 +185,10 @@ pub fn load(path: &std::path::Path) -> Result<AppConfig, String> {
 /// never accumulates failures; a ban that expires instantly is never
 /// really a ban).
 pub fn validate(cfg: &AppConfig) -> Result<(), String> {
-    if cfg.threshold == 0 {
-        return Err("threshold must be at least 1 (0 silently never bans anything)".to_string());
-    }
-    if cfg.window_secs == 0 {
-        return Err(
-            "window_secs must be at least 1 (0 silently never accumulates failures)".to_string(),
-        );
-    }
-    if cfg.ban_secs == 0 {
-        return Err("ban_secs must be at least 1 (0 silently expires a ban instantly)".to_string());
-    }
     if cfg.ban_growth.is_empty() || cfg.ban_growth.contains(&0) {
         return Err("ban_growth needs at least one number, all 1 or more".to_string());
     }
-    let longest = cfg.ban_growth.iter().copied().max().unwrap_or(1);
-    if cfg.ban_secs.saturating_mul(u64::from(longest)) > MAX_BAN_SECS {
-        return Err("ban_secs times the largest ban_growth is more than a year".to_string());
-    }
+    validate_limits(&cfg.general_limits(), &cfg.ban_growth)?;
     if cfg.ban_reset_days > 3650 || cfg.trust_login_days > 3650 {
         return Err("ban_reset_days and trust_login_days can be at most 3650".to_string());
     }
@@ -177,8 +201,10 @@ pub fn validate(cfg: &AppConfig) -> Result<(), String> {
     if cfg.watch.is_empty() {
         return Err("watch is empty, so nothing would be protected".to_string());
     }
-    for watch in &cfg.watch {
+    for (index, watch) in cfg.watch.iter().enumerate() {
         validate_watch(watch)?;
+        validate_limits(&cfg.limits(index), &cfg.ban_growth)
+            .map_err(|e| format!("{}: {e}", watch.source()))?;
     }
     if let Some(name) = cfg.blocklists.iter().find(|n| blocklist::find(n).is_none()) {
         let known: Vec<&str> = blocklist::SOURCES.iter().map(|s| s.name).collect();
@@ -186,6 +212,25 @@ pub fn validate(cfg: &AppConfig) -> Result<(), String> {
             "unknown blocklist \"{name}\"; available: {}",
             known.join(", ")
         ));
+    }
+    Ok(())
+}
+
+fn validate_limits(limits: &Limits, growth: &[u32]) -> Result<(), String> {
+    if limits.threshold == 0 {
+        return Err("threshold must be at least 1 (0 silently never bans anything)".to_string());
+    }
+    if limits.window_secs == 0 {
+        return Err(
+            "window_secs must be at least 1 (0 silently never accumulates failures)".to_string(),
+        );
+    }
+    if limits.ban_secs == 0 {
+        return Err("ban_secs must be at least 1 (0 silently expires a ban instantly)".to_string());
+    }
+    let longest = growth.iter().copied().max().unwrap_or(1);
+    if limits.ban_secs.saturating_mul(u64::from(longest)) > MAX_BAN_SECS {
+        return Err("ban_secs times the largest ban_growth is more than a year".to_string());
     }
     Ok(())
 }
@@ -313,6 +358,22 @@ mod tests {
     }
 
     #[test]
+    fn a_log_keeps_the_general_limits_it_does_not_set() {
+        let cfg: AppConfig = toml::from_str(
+            "threshold = 4\nban_secs = 60\n[[watch]]\nservice = 'a'\n\
+             [[watch]]\nservice = 'b'\nthreshold = 20",
+        )
+        .unwrap();
+        let limits = |watch| {
+            let l = cfg.limits(watch);
+            (l.threshold, l.window_secs, l.ban_secs)
+        };
+        assert_eq!(limits(0), (4, 600, 60));
+        assert_eq!(limits(1), (20, 600, 60));
+        assert!(!cfg.watch[0].has_own_limits() && cfg.watch[1].has_own_limits());
+    }
+
+    #[test]
     fn enforcing_needs_a_config_only_root_can_change() {
         assert!(only_root_can_change(0, 0o100644));
         assert!(!only_root_can_change(1000, 0o100644));
@@ -344,6 +405,19 @@ mod tests {
             // doesn't expect: it would silently never match.
             ("[[watch]]\nfile = '/var/log/auth.log'", "service"),
             ("blocklists = ['firehol']", "firehol"),
+            // Limits of its own are held to the same rules, and named.
+            (
+                "[[watch]]\nservice = 'web'\nthreshold = 0",
+                "web: threshold",
+            ),
+            (
+                "[[watch]]\nservice = 'web'\nwindow_secs = 0",
+                "web: window_secs",
+            ),
+            (
+                "[[watch]]\nservice = 'web'\nban_secs = 31536000",
+                "web: ban_secs",
+            ),
         ] {
             let err = check(bad).unwrap_err();
             assert!(err.contains(why), "{bad}: {err}");
