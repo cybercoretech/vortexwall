@@ -129,7 +129,10 @@ fn every_enabled_jail_is_carried_over_or_reported() {
     let skipped: Vec<&str> = import.skipped.iter().map(|(j, _)| j.as_str()).collect();
     assert_eq!(skipped, vec!["apache-auth", "recidive"]);
     let check = import.check.join("\n");
-    assert!(check.contains("You had 2 for postfix-sasl"), "{check}");
+    let postfix = cfg.watch.iter().find(|w| w.filter == "postfix").unwrap();
+    assert_eq!((postfix.threshold, postfix.window_secs), (Some(2), None));
+    let own = cfg.watch.iter().filter(|w| w.has_own_limits()).count();
+    assert_eq!(own, 1, "only where it differs");
     assert!(check.contains("/nowhere/access.log"), "{check}");
     assert!(!check.contains("only failed mail"), "{check}");
 }
@@ -156,6 +159,43 @@ fn ban_times_grow_like_before_and_stay_within_a_year() {
     );
     assert_eq!(growth("g4", "bantime = -1"), (365 * 86_400, vec![1]));
     assert_eq!(growth("g5", "bantime = 5w"), (35 * 86_400, vec![1, 4]));
+}
+
+#[test]
+fn a_ban_too_long_to_grow_is_shortened_and_reported() {
+    let etc = Etc::new(
+        "long",
+        &[
+            ("jail.conf", DEFAULTS),
+            (
+                "jail.local",
+                "[sshd]\nenabled = true\n[dovecot]\nenabled = true\nbantime = -1\n",
+            ),
+        ],
+    );
+    let (cfg, import) = etc.import();
+    let dovecot = cfg.watch.iter().find(|w| w.filter == "dovecot").unwrap();
+    assert_eq!(dovecot.ban_secs, Some(365 * 86_400 / 168));
+    let check = import.check.join("\n");
+    assert!(check.contains("dovecot: bans start at"), "{check}");
+}
+
+#[test]
+fn two_jails_on_one_log_with_different_limits_are_reported() {
+    let etc = Etc::new(
+        "twice",
+        &[
+            ("jail.conf", DEFAULTS),
+            (
+                "jail.local",
+                "[sshd]\nenabled = true\n[sshd-slow]\nenabled = true\nfilter = sshd\nmaxretry = 20\n",
+            ),
+        ],
+    );
+    let (cfg, import) = etc.import();
+    assert_eq!((cfg.watch.len(), cfg.threshold), (1, 5));
+    let check = import.check.join("\n");
+    assert!(check.contains("sshd-slow"), "{check}");
 }
 
 #[test]

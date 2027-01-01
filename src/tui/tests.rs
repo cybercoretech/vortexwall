@@ -336,3 +336,18 @@ fn health_points_at_problems() {
     assert!(text.contains("rebuilt within a minute"), "{text}");
     assert_eq!(text.matches(" !! ").count(), 2, "{text}");
 }
+
+#[test]
+fn each_log_shows_its_own_limit() {
+    let toml =
+        "[[watch]]\nservice = 'web'\nthreshold = 3\nban_secs = 60\n[[watch]]\nservice = 'sshd'";
+    let mut app = app_with(toml, Some(as_root(&[("203.0.113.9", 1)])));
+    fail(&mut app, "198.51.100.21", NOW - 5);
+    let all = screen(&app, (100, 30)).join("\n");
+    assert!(all.contains("■□□ "), "{all}");
+    assert!(all.contains("some logs vary"), "{all}");
+    app.tab = Tab::Bans;
+    // That ban came from sshd, which has the general limits.
+    let all = screen(&app, (100, 30)).join("\n");
+    assert!(all.contains("next ban would last 4h"), "{all}");
+}

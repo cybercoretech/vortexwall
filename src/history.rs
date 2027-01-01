@@ -18,6 +18,8 @@ const MAX_FILE: u64 = 100_000_000;
 /// One log line that matters, already read.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Entry {
+    /// Which `[[watch]]` it is from.
+    pub watch: usize,
     pub at: u64,
     pub seen: Seen,
 }
@@ -135,7 +137,7 @@ pub fn replay(cfg: &AppConfig, entries: &[Entry], since: u64) -> Outcome {
                 failed.insert(engine.block(ip));
             }
         }
-        match engine.take(&entry.seen, "", entry.at) {
+        match engine.take(entry.watch, &entry.seen, "", entry.at) {
             Some(Action::Ban(ban)) => {
                 engine.confirm(&ban, entry.at);
                 outcome.banned.insert(ban.net);
@@ -159,7 +161,7 @@ pub struct Login {
     pub net: Net,
     /// A private address, which is never banned.
     pub private: bool,
-    /// Most failures inside one window, and when that was.
+    /// The failures that came closest to a ban, and when that was.
     pub worst: usize,
     pub at: u64,
 }
@@ -167,11 +169,14 @@ pub struct Login {
 /// Every address that logged in since `since`, the clumsiest first.
 pub fn logins(cfg: &AppConfig, entries: &[Entry], since: u64) -> Vec<Login> {
     // Never reaches a ban, so failures keep adding up inside the window.
-    let endless = AppConfig {
-        threshold: usize::MAX,
-        ..cfg.clone()
-    };
+    let mut endless = cfg.clone();
+    endless.threshold = usize::MAX;
+    for watch in &mut endless.watch {
+        watch.threshold = watch.threshold.and(Some(usize::MAX));
+    }
     let mut engine = Engine::new(endless, State::default());
+    // How close each one came: failures, and how many would be a ban.
+    let mut closest: BTreeMap<Net, (usize, usize)> = BTreeMap::new();
     let recent = entries.iter().filter(|e| e.at >= since);
     let mut found: BTreeMap<Net, Login> = BTreeMap::new();
     for entry in recent.clone() {
@@ -195,9 +200,12 @@ pub fn logins(cfg: &AppConfig, entries: &[Entry], since: u64) -> Vec<Login> {
         let Some(login) = found.get_mut(&net) else {
             continue;
         };
-        engine.take(&entry.seen, "", entry.at);
-        let failures = engine.tracker().failures(&net);
-        if failures > login.worst {
+        engine.take(entry.watch, &entry.seen, "", entry.at);
+        let failures = engine.failures(engine.counter(entry.watch), &net);
+        let limit = cfg.limits(entry.watch).threshold;
+        let (most, of) = closest.entry(net).or_insert((0, 1));
+        if failures.saturating_mul(*of) > most.saturating_mul(limit) {
+            (*most, *of) = (failures, limit);
             (login.worst, login.at) = (failures, entry.at);
         }
     }
