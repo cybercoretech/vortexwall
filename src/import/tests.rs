@@ -1,0 +1,226 @@
+use super::*;
+use crate::config::AppConfig;
+use std::fs;
+use std::path::PathBuf;
+
+/// A made-up /etc/fail2ban, removed again at the end of the test.
+struct Etc(PathBuf);
+
+impl Etc {
+    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        let dir = std::env::temp_dir().join(format!("vw-import-{}-{name}", std::process::id()));
+        fs::create_dir_all(dir.join("jail.d")).unwrap();
+        for (file, text) in files {
+            fs::write(dir.join(file), text).unwrap();
+        }
+        Etc(dir)
+    }
+
+    fn import(&self) -> (AppConfig, Import) {
+        let import = import(&self.0, &|unit| unit == "ssh").unwrap();
+        let cfg = toml::from_str(&import.config).expect(&import.config);
+        crate::config::validate(&cfg).unwrap();
+        (cfg, import)
+    }
+}
+
+impl Drop for Etc {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const DEFAULTS: &str = "
+[INCLUDES]
+before = paths.conf
+[DEFAULT]
+bantime = 10m
+findtime = 10m
+maxretry = 5
+enabled = false
+mode = normal
+filter = %(__name__)s[mode=%(mode)s]
+[sshd]
+logpath = %(sshd_log)s
+[postfix-sasl]
+filter = postfix[mode=auth]
+[nginx-http-auth]
+logpath = %(nginx_error_log)s
+[apache-auth]
+logpath = /var/log/apache2/error.log
+[recidive]
+logpath = /var/log/fail2ban.log
+";
+const PATHS: &str = "[DEFAULT]\nsshd_log = /var/log/auth.log\n";
+
+fn watched(cfg: &AppConfig) -> Vec<(String, &str)> {
+    let watch = cfg.watch.iter();
+    watch.map(|w| (w.source(), w.filter.as_str())).collect()
+}
+
+#[test]
+fn settings_are_layered_like_fail2ban_does_it() {
+    let etc = Etc::new(
+        "layers",
+        &[
+            ("jail.conf", DEFAULTS),
+            ("paths.conf", PATHS),
+            ("jail.d/a.conf", "[sshd]\nenabled = true\nmaxretry = 9\n"),
+            (
+                "jail.local",
+                "[DEFAULT]\n# mine\nbantime = 1h 30m ; longer\nmaxretry = 4\n[sshd]\nmaxretry = 3\n",
+            ),
+            ("jail.d/z.local", "[sshd]\nfindtime: 1d\n"),
+        ],
+    );
+    let (cfg, import) = etc.import();
+    assert_eq!(
+        (cfg.threshold, cfg.window_secs, cfg.ban_secs),
+        (3, 86_400, 5400)
+    );
+    assert_eq!(watched(&cfg), vec![("ssh".to_string(), "sshd")]);
+    assert_eq!(import.carried, vec!["sshd"]);
+    assert!(import.skipped.is_empty(), "{:?}", import.skipped);
+}
+
+#[test]
+fn addresses_to_ignore_become_the_allowlist() {
+    let etc = Etc::new(
+        "ignoreip",
+        &[
+            ("jail.conf", DEFAULTS),
+            (
+                "jail.local",
+                "[DEFAULT]\noffice = 198.51.100.0/24\nignoreip = 127.0.0.1/8 ::1, %(office)s\n    2001:db8::/48\n    home.example.org\n[sshd]\nenabled = true\nignoreip = %(default/ignoreip)s 203.0.113.9\n",
+            ),
+        ],
+    );
+    let (cfg, import) = etc.import();
+    let allowed: Vec<String> = cfg.allowlist.iter().map(|n| n.to_string()).collect();
+    assert_eq!(
+        allowed,
+        vec!["198.51.100.0/24", "203.0.113.9", "2001:db8::/48"]
+    );
+    assert!(import.check.iter().any(|c| c.contains("home.example.org")));
+}
+
+#[test]
+fn every_enabled_jail_is_carried_over_or_reported() {
+    let etc = Etc::new(
+        "jails",
+        &[
+            ("jail.conf", DEFAULTS),
+            (
+                "jail.local",
+                "[sshd]\nenabled = true\n[postfix-sasl]\nenabled = yes\nmaxretry = 2\n[nginx-http-auth]\nenabled = 1\nlogpath = /nowhere/error.log\n[apache-auth]\nenabled = true\n[recidive]\nenabled = true\n[vaultwarden]\nenabled = true\nlogpath = /srv/vw.log\n",
+            ),
+        ],
+    );
+    let (cfg, import) = etc.import();
+    assert_eq!(
+        watched(&cfg),
+        vec![
+            ("/nowhere/access.log".to_string(), "nginx"),
+            ("postfix".to_string(), "postfix"),
+            ("ssh".to_string(), "sshd"),
+            ("/srv/vw.log".to_string(), "vaultwarden"),
+        ]
+    );
+    let skipped: Vec<&str> = import.skipped.iter().map(|(j, _)| j.as_str()).collect();
+    assert_eq!(skipped, vec!["apache-auth", "recidive"]);
+    let check = import.check.join("\n");
+    assert!(check.contains("You had 2 for postfix-sasl"), "{check}");
+    assert!(check.contains("/nowhere/access.log"), "{check}");
+    assert!(!check.contains("only failed mail"), "{check}");
+}
+
+#[test]
+fn ban_times_grow_like_before_and_stay_within_a_year() {
+    let growth = |name: &str, settings: &str| {
+        let local = format!("[DEFAULT]\n{settings}\n[sshd]\nenabled = true\n");
+        let etc = Etc::new(name, &[("jail.conf", DEFAULTS), ("jail.local", &local)]);
+        let (cfg, _) = etc.import();
+        (cfg.ban_secs, cfg.ban_growth)
+    };
+    assert_eq!(growth("g1", ""), (600, vec![1, 4, 24, 168]));
+    assert_eq!(
+        growth("g2", "bantime.increment = true\nbantime.maxtime = 1h"),
+        (600, vec![1, 2, 4, 6])
+    );
+    assert_eq!(
+        growth(
+            "g3",
+            "bantime.increment = true\nbantime.multipliers = 1 5 30"
+        ),
+        (600, vec![1, 5, 30])
+    );
+    assert_eq!(growth("g4", "bantime = -1"), (365 * 86_400, vec![1]));
+    assert_eq!(growth("g5", "bantime = 5w"), (35 * 86_400, vec![1, 4]));
+}
+
+#[test]
+fn broken_settings_are_reported_not_guessed() {
+    let etc = Etc::new(
+        "broken",
+        &[
+            ("jail.conf", DEFAULTS),
+            (
+                "jail.local",
+                "[sshd]\nenabled = true\nbantime = %(nothing)s\nfindtime = soon\nmaxretry = %(maxretry)s\n",
+            ),
+        ],
+    );
+    let (cfg, import) = etc.import();
+    assert_eq!(
+        (cfg.threshold, cfg.window_secs, cfg.ban_secs),
+        (5, 600, 600)
+    );
+    for setting in ["bantime", "findtime", "maxretry"] {
+        assert!(
+            import.check.iter().any(|c| c.contains(setting)),
+            "{setting}: {:?}",
+            import.check
+        );
+    }
+}
+
+#[test]
+fn includes_that_go_in_circles_end() {
+    let etc = Etc::new(
+        "circle",
+        &[
+            (
+                "jail.conf",
+                "[INCLUDES]\nbefore = a.conf\n[sshd]\nenabled = true\n",
+            ),
+            ("a.conf", "[INCLUDES]\nafter = jail.conf\n b.conf\n"),
+            ("b.conf", "[DEFAULT]\nmaxretry = 7\n"),
+        ],
+    );
+    assert_eq!(etc.import().0.threshold, 7);
+}
+
+#[test]
+fn nothing_to_import_is_an_error() {
+    let etc = Etc::new("none", &[("jail.conf", DEFAULTS)]);
+    assert!(import(&etc.0, &|_| false).is_err());
+    assert!(import(Path::new("/nowhere"), &|_| false).is_err());
+}
+
+#[test]
+fn times_are_read_like_fail2ban_writes_them() {
+    for (text, secs) in [
+        ("600", Some(600)),
+        ("10m", Some(600)),
+        ("1d12h", Some(129_600)),
+        ("1h 30min", Some(5400)),
+        ("2 weeks", Some(1_209_600)),
+        ("1mo", Some(2_629_800)),
+        ("-1", Some(-1)),
+        ("", None),
+        ("soon", None),
+        ("10x", None),
+    ] {
+        assert_eq!(seconds(text), secs, "{text}");
+    }
+}
