@@ -468,4 +468,9 @@ wait "$daemon" 2>/dev/null || true
 daemon=
 pass "a name on the allowlist lifts the ban of its new address"
 
+# A reader that is gone before anything is printed, like a very quick `head`.
+{ sleep 0.2; "$bin" --check --config "$work/config.toml" 2>"$work/log"; } | true && fail "a closed pipe isn't noticed"
+grep -q 'panicked' "$work/log" && fail "crashed because nobody reads the output"
+pass "stops quietly when nobody reads the output"
+
 echo "all firewall tests passed"

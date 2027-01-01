@@ -309,6 +309,17 @@ fn questions(
         }
     }
 
+    if watches.is_empty() {
+        let why = match machine.programs.is_empty() {
+            true => format!(
+                "found no program to watch. If one is running, add it by hand: {}",
+                APPS
+            ),
+            false => "nothing was chosen to watch".to_string(),
+        };
+        return Err(io::Error::other(why));
+    }
+
     writeln!(
         out,
         "\nWhen is an address banned?\n\
@@ -341,16 +352,10 @@ fn questions(
         lists.extend(known.map(|list| format!("\"{}\"", list.name)));
     }
 
-    // Leaving [[watch]] out would mean sshd.
-    let none = if watches.is_empty() {
-        "watch = []\n"
-    } else {
-        ""
-    };
     Ok(format!(
         "# Made by vortexwall --guided-setup. config.example.toml explains every setting.\n\n\
          threshold = {threshold}\nwindow_secs = {window}\nban_secs = {ban}\n\
-         allowlist = [{}]\nallowlist_names = [{}]\nblocklists = [{}]\n{none}{watches}",
+         allowlist = [{}]\nallowlist_names = [{}]\nblocklists = [{}]\n{watches}",
         allowed.join(", "),
         names.join(", "),
         lists.join(", ")

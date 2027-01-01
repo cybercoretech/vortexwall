@@ -106,6 +106,27 @@ fn names_are_taken_as_well() {
 }
 
 #[test]
+fn nothing_to_watch_is_said_at_once() {
+    let stops = |machine: &Machine, answers: &str| {
+        let mut shown = Vec::new();
+        let error = questions(machine, &mut Cursor::new(answers), &mut shown).unwrap_err();
+        let shown = String::from_utf8(shown).unwrap();
+        assert!(!shown.contains("When is an address banned?"), "{shown}");
+        error.to_string()
+    };
+    assert!(stops(&Machine::default(), "").contains("no program"));
+    // Every log refused, one by one.
+    assert!(stops(&machine(), "n\nn\nn\n").contains("nothing was chosen"));
+
+    let scans = Machine {
+        ufw: true,
+        ..Machine::default()
+    };
+    let (cfg, _) = answer(&scans, "y\n2\n\nn\n");
+    assert_eq!(cfg.watch.len(), 1);
+}
+
+#[test]
 fn an_early_end_makes_no_config() {
     let err = questions(&machine(), &mut Cursor::new("y\n"), &mut Vec::new()).unwrap_err();
     assert!(err.to_string().contains("nothing was changed"), "{err}");
