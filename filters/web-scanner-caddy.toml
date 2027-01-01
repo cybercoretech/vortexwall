@@ -8,6 +8,15 @@ msg = "handled request"
 status = [400, 403, 404, 410, 444]
 request.uri = ["<PROBE><TEXT>", "/<TOKEN><PROBE><TEXT>"]
 
+# A page can make its visitors' browsers ask for these, with a hidden picture.
+# Browsers then say so, in headers the page can't remove. Bots that pretend to
+# come from a page are missed, but nobody gets banned for opening one.
+[[ignore]]
+request.headers.Sec-Fetch-Site = ["cross-site", "same-site", "same-origin"]
+
+[[ignore]]
+request.headers.Referer = "http<TEXT>"
+
 [lists]
 PROBE = [
   "/.env", "/.git/", "/.svn/", "/.hg/",
@@ -32,3 +41,6 @@ line = '''{"level":"info","ts":1798773341.46,"logger":"http.log.access","msg":"h
 
 [[example]]
 line = '''{"level":"info","ts":1798773341.46,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"192.0.2.1","client_ip":"203.0.113.9","proto":"HTTP/1.1","method":"GET","host":"example.com","uri":"/favicon.ico"},"status":404}'''
+
+[[example]]
+line = '''{"level":"info","ts":1798773341.46,"msg":"handled request","request":{"client_ip":"203.0.113.9","method":"GET","uri":"/.env","headers":{"Sec-Fetch-Site":["cross-site"],"Sec-Fetch-Dest":["image"]}},"status":404}'''

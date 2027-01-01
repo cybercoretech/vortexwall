@@ -182,6 +182,41 @@ The `web-scanner` filter catches bots that ask for `/.env`, `/wp-login.php` and
 other things you don't have. See
 [the README](../README.md#bots-probing-your-website).
 
+Let your log say where a request came from, so that a page elsewhere can't get
+your visitors banned with a hidden picture. Caddy does it on its own.
+
+nginx, in the `http` block, and then use the format in `access_log`:
+
+```nginx
+log_format vortexwall '$remote_addr - $remote_user [$time_local] "$request" '
+                      '$status $body_bytes_sent "$http_referer" "$http_user_agent" '
+                      '"$http_sec_fetch_site"';
+access_log /var/log/nginx/access.log vortexwall;
+```
+
+Apache:
+
+```apache
+LogFormat "%h %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-Agent}i\" \"%{Sec-Fetch-Site}i\"" vortexwall
+CustomLog ${APACHE_LOG_DIR}/access.log vortexwall
+```
+
+Traefik:
+
+```yaml
+accessLog:
+  format: json
+  fields:
+    headers:
+      names:
+        Sec-Fetch-Site: keep
+        Referer: keep
+```
+
+The other filters for these servers read these formats too. Bots that pretend
+to come from a page are missed. That is the price for never banning someone
+who only opened one.
+
 A site that answers every address with 200, as many single-page apps do, never
 refuses anything, so there is nothing to catch there.
 

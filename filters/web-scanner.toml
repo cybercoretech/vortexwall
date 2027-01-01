@@ -11,7 +11,19 @@ match = [
   '<TOKEN> <IP> - <TEXT> [<TOKEN> <TOKEN>] "<TOKEN> /<TOKEN><PROBE><TEXT>" <REFUSED> <TEXT>',
 ]
 
+# A page can make its visitors' browsers ask for these, with a hidden picture.
+# Browsers then say so, in headers the page can't remove. Bots that pretend to
+# come from a page are missed, but nobody gets banned for opening one.
+ignore = [
+  '<IP> <TEXT>] "<TEXT>" <NUM> <TOKEN> "http<TEXT>',
+  '<TOKEN> <IP> <TEXT>] "<TEXT>" <NUM> <TOKEN> "http<TEXT>',
+  # A log format that ends with "$http_sec_fetch_site", see docs/apps.md.
+  '<IP> <TEXT> "<PAGE>"',
+  '<TOKEN> <IP> <TEXT> "<PAGE>"',
+]
+
 [lists]
+PAGE = ["cross-site", "same-site", "same-origin"]
 REFUSED = ["400", "403", "404", "410", "444"]
 PROBE = [
   "/.env", "/.git/", "/.svn/", "/.hg/",
@@ -48,3 +60,9 @@ line = '''203.0.113.9 - - [01/Jan/2027:03:22:26 +0000] "GET /wp-login.php HTTP/1
 
 [[example]]
 line = '''203.0.113.9 - - [01/Jan/2027:03:22:26 +0000] "GET /favicon.ico HTTP/1.1" 404 153 "-" "Mozilla/5.0"'''
+
+[[example]]
+line = '''203.0.113.9 - - [01/Jan/2027:05:07:20 +0000] "GET /.env HTTP/1.1" 404 154 "http://evil.example/" "Mozilla/5.0"'''
+
+[[example]]
+line = '''203.0.113.9 - - [01/Jan/2027:05:07:20 +0000] "GET /.env HTTP/1.1" 404 154 "-" "Mozilla/5.0" "cross-site"'''

@@ -249,9 +249,14 @@ WordPress you really run isn't affected. The full list of addresses is in
 `/etc/vortexwall/filters.d/my-scanner.toml`, edit it, and use
 `filter = "my-scanner"`.
 
-**Know the risk:** another website can hide such a link as a picture, and then
-its visitors ask your server for it without knowing. That's why this filter is
-optional. Keep the threshold above 1.
+**Another website can't use this against your visitors,** once your log says
+where a request came from. A page could hide a link to your `/.env` as a
+picture, so that everyone who opens it asks your server for it. Browsers say so
+in the `Sec-Fetch-Site` header, which the page can't remove, and such requests
+don't count. Caddy logs that header on its own. For nginx, Apache and Traefik
+it takes [one line](docs/apps.md#any-website-bots-looking-for-holes). Without
+it, only pages that don't hide where they link from are recognized. Browsers
+send the header over HTTPS only.
 
 ### Your own filters
 

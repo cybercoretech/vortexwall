@@ -342,3 +342,44 @@ fn every_filter_can_be_listed_with_a_block_that_works() {
         assert_eq!(cfg.watch[0].filter, one.name);
     }
 }
+
+#[test]
+fn a_page_cannot_get_its_visitors_banned_for_probing() {
+    let filter = find("web-scanner", Path::new("/"), true).unwrap();
+    let nginx = |referer: &str, site: &str| {
+        format!(
+            r#"203.0.113.9 - - [01/Jan/2027:05:07:20 +0000] "GET /.env HTTP/1.1" 404 154 "{referer}" "x" "{site}""#
+        )
+    };
+    let caddy = |headers: &str| {
+        format!(
+            r#"{{"msg":"handled request","status":404,"request":{{"client_ip":"203.0.113.9","uri":"/.env","headers":{{{headers}}}}}}}"#
+        )
+    };
+    let traefik = |headers: &str| {
+        format!(
+            r#"{{"ClientHost":"203.0.113.9","DownstreamStatus":404,"RequestPath":"/.env"{headers}}}"#
+        )
+    };
+    for bot in [
+        nginx("-", "-"),
+        nginx("-", "none"),
+        caddy(""),
+        caddy(r#""Sec-Fetch-Site":["none"]"#),
+        traefik(""),
+    ] {
+        assert!(filter.parse(&bot).is_some(), "{bot}");
+    }
+    for visitor in [
+        nginx("https://evil.example/", "-"),
+        nginx("-", "cross-site"),
+        // A picture in a post on your own forum.
+        nginx("-", "same-origin"),
+        caddy(r#""Sec-Fetch-Site":["cross-site"]"#),
+        caddy(r#""Referer":["https://evil.example/"]"#),
+        traefik(r#","request_Sec-Fetch-Site":"cross-site""#),
+        traefik(r#","request_Referer":"https://evil.example/""#),
+    ] {
+        assert_eq!(filter.parse(&visitor), None, "{visitor}");
+    }
+}
