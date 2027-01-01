@@ -11,8 +11,8 @@ fn filter(pattern: &str, line: &str) -> Result<Filter, String> {
 
 #[test]
 fn every_built_in_filter_passes_its_own_checks() {
-    for (name, text) in BUILT_IN {
-        if let Err(e) = Filter::load(name, text) {
+    for built_in in BUILT_IN {
+        if let Err(e) = built_in.load() {
             panic!("{e}");
         }
     }
@@ -189,13 +189,13 @@ fn deeply_nested_json_is_refused_not_followed() {
 #[test]
 fn mistakes_in_a_json_filter_are_explained() {
     for (from, to, want) in [
-        ("ip = \"client.ip\"", "", "ip"),
         ("client.ip\"", "request.headers.X-Real-Ip\"", "visitor"),
         ("client.ip\"", "x_forwarded_for\"", "visitor"),
         ("format = \"json\"", "", "json"),
         ("\"json\"", "\"xml\"", "xml"),
         ("<TEXT>", "<USER>", "<USER>"),
         ("<TEXT>", "<IP>", "<IP>"),
+        ("ip = \"client.ip\"", "", "<IP>"),
         ("false }", "0.5 }", "0.5"),
         ("[401, 403]", "[]", "status"),
         ("match = [{", "match = [{}, {", "match"),
@@ -206,5 +206,51 @@ fn mistakes_in_a_json_filter_are_explained() {
         assert_ne!(text, JSON, "{from}");
         let err = Filter::load("mine", &text).map(|_| ()).unwrap_err();
         assert!(err.contains(want) && err.contains("mine"), "{want}: {err}");
+    }
+}
+
+#[test]
+fn a_json_field_can_hold_the_address_in_its_text() {
+    let load = |pattern: &str| {
+        let text = format!(
+            "description='d'\nformat='json'\nmatch=[{{ level='warn', msg='{pattern}' }}]\n\
+             [[example]]\nline='{{\"level\":\"warn\",\"msg\":\"fail bob from 203.0.113.9 now\"}}'\nip='203.0.113.9'\n"
+        );
+        Filter::load("t", &text)
+    };
+    let filter = load("fail <TEXT> from <IP> now").unwrap();
+    let line = r#"{"level":"warn","msg":"fail x from 6.6.6.6 now from 203.0.113.9 now"}"#;
+    assert_eq!(filter.parse(line), "203.0.113.9".parse().ok());
+    // The same test for forged text as in any other filter.
+    let err = load("fail <TEXT> from <IP> <TEXT>")
+        .map(|_| ())
+        .unwrap_err();
+    assert!(err.contains("fool"), "{err}");
+}
+
+#[test]
+fn one_name_covers_every_format_a_program_can_log_in() {
+    let web = "203.0.113.9 - - [01/Jan/2027:03:22:26 +0000] \"POST /blog/wp-login.php HTTP/1.1\" 200 1 \"-\" \"-\"";
+    let caddy = r#"{"msg":"handled request","status":200,"request":{"client_ip":"203.0.113.9","method":"POST","uri":"/wp-login.php"}}"#;
+    let filter = find("wordpress", Path::new("/"), true).unwrap();
+    for line in [web, caddy] {
+        assert!(filter.parse(line).is_some(), "{line}");
+        let other = line.replace("wp-login", "other");
+        assert_eq!(filter.parse(&other), None, "{other}");
+        let gitea = line.replace("/wp-login.php", "/user/login");
+        for name in ["gitea", "forgejo"] {
+            let filter = find(name, Path::new("/"), true).unwrap();
+            assert!(filter.parse(&gitea).is_some(), "{name}: {gitea}");
+        }
+    }
+}
+
+#[test]
+fn every_built_in_filter_is_documented() {
+    let readme = include_str!("../../README.md");
+    let config = include_str!("../../config.example.toml");
+    for BuiltIn { name, .. } in BUILT_IN {
+        assert!(readme.contains(&format!("`{name}`")), "{name}");
+        assert!(config.contains(name), "{name}");
     }
 }

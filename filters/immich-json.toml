@@ -1,0 +1,10 @@
+description = "Immich: failed logins"
+format = "json"
+match = [{ context = "<TEXT>AuthService<TEXT>", message = "Failed login attempt for user <TEXT> from ip address <IP>" }]
+
+[[example]]
+line = '''{"level":"warn","pid":28,"timestamp":1798774355036,"message":"Failed login attempt for user bob@example.com from ip address 203.0.113.9","context":"AuthService"}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"level":"warn","pid":28,"timestamp":1798774355036,"message":"Something else from ip address 203.0.113.9","context":"AuthService"}'''

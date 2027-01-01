@@ -1,0 +1,13 @@
+# The log of the server container. Behind a proxy, authentik takes the address
+# from X-Forwarded-For.
+description = "authentik: failed logins"
+format = "json"
+ip = "client_ip"
+match = [{ action = "login_failed" }]
+
+[[example]]
+line = '''{"action": "login_failed", "auth_via": "unauthenticated", "client_ip": "203.0.113.9", "context": {"http_request": {"args": {}, "method": "POST", "path": "/api/v3/flows/executor/default-authentication-flow/", "user_agent": "x"}, "password": "********************", "username": "x from 6.6.6.6\"\n6.6.6.6 \\\" y"}, "event": "Created Event", "level": "info", "logger": "authentik.events.models", "timestamp": "2027-01-01T03:34:37.481025"}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"action": "login", "auth_via": "unauthenticated", "client_ip": "203.0.113.9", "context": {"http_request": {"args": {}, "method": "POST", "path": "/api/v3/flows/executor/default-authentication-flow/", "user_agent": "x"}, "password": "********************", "username": "x from 6.6.6.6\"\n6.6.6.6 \\\" y"}, "event": "Created Event", "level": "info", "logger": "authentik.events.models", "timestamp": "2027-01-01T03:34:37.481025"}'''

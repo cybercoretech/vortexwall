@@ -1,0 +1,12 @@
+# Jellyfin has to write a JSON log for this, see docs/apps.md.
+description = "Jellyfin: failed logins (JSON log)"
+format = "json"
+ip = "Properties.IP"
+match = [{ MessageTemplate = "Authentication request for {UserName} has been denied (IP: {IP})." }]
+
+[[example]]
+line = '''{"Timestamp":"2027-01-01T03:24:31.4718318+00:00","Level":"Information","MessageTemplate":"Authentication request for {UserName} has been denied (IP: {IP}).","Properties":{"UserName":"x from 6.6.6.6:80\"\n6.6.6.6 \\\" y","IP":"203.0.113.9","SourceContext":"Jellyfin.Server.Implementations.Users.UserManager","ThreadId":23}}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"Timestamp":"2027-01-01T03:24:31.4718318+00:00","Level":"Information","MessageTemplate":"Authentication request for {UserName} has succeeded.","Properties":{"UserName":"bob","IP":"203.0.113.9"}}'''

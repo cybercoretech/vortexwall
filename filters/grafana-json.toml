@@ -1,0 +1,11 @@
+description = "Grafana: failed logins"
+format = "json"
+ip = "remote_addr"
+match = [{ logger = "context", status = 401, errorMessageID = "password-auth.failed" }]
+
+[[example]]
+line = '''{"duration":"1.236417ms","error":"failed to authenticate identity: [identity.not-found] no user found: user not found","errorMessageID":"password-auth.failed","errorReason":"Unauthorized","handler":"/login","level":"info","logger":"context","method":"POST","msg":"Request Completed","orgId":0,"path":"/login","referer":"http://x/","remote_addr":"203.0.113.9","size":94,"status":401,"status_source":"server","t":"2027-01-01T03:22:26.396372522Z","time_ms":1,"uname":"","userId":0}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"duration":"1.236417ms","error":"failed to authenticate identity: [identity.not-found] no user found: user not found","errorMessageID":"session.token.rotate","errorReason":"Unauthorized","handler":"/login","level":"info","logger":"context","method":"POST","msg":"Request Completed","orgId":0,"path":"/login","referer":"http://x/","remote_addr":"203.0.113.9","size":94,"status":401,"status_source":"server","t":"2027-01-01T03:22:26.396372522Z","time_ms":1,"uname":"","userId":0}'''

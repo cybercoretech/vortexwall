@@ -1,0 +1,32 @@
+# Failed password prompts (HTTP basic auth), from the access log. Apache
+# escapes quotes and line breaks in usernames there.
+description = "Apache: failed HTTP basic auth logins (access log: common, combined or vhost_combined)"
+
+match = [
+  '<IP> - <TEXT> [<TOKEN> <TOKEN>] "<TEXT>" 401 <TEXT>',
+  '<TOKEN> <IP> - <TEXT> [<TOKEN> <TOKEN>] "<TEXT>" 401 <TEXT>',
+]
+
+# A browser's first request carries no username. That's not a failed login.
+ignore = [
+  '<IP> - - [<TOKEN> <TOKEN>] <TEXT>',
+  '<TOKEN> <IP> - - [<TOKEN> <TOKEN>] <TEXT>',
+]
+
+[[example]]
+line = '''203.0.113.9 - x\n6.6.6.6 - victim \"] \\\" 401 [01/Jan/2027:03:34:09 +0000] "GET / HTTP/1.1" 401 421 "-" "curl/8.24.0"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''example.com:80 203.0.113.9 - bob [01/Jan/2027:03:34:09 +0000] "GET / HTTP/1.1" 401 421 "-" "curl/8.24.0"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''203.0.113.9 - bob [01/Jan/2027:03:34:09 +0000] "GET / HTTP/1.1" 401 421'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''example.com:80 203.0.113.9 - - [01/Jan/2027:03:34:09 +0000] "GET / HTTP/1.1" 401 421 "-" "curl/8.24.0"'''
+
+[[example]]
+line = '''203.0.113.9 - bob [01/Jan/2027:03:34:09 +0000] "GET / HTTP/1.1" 200 191 "-" "curl/8.24.0"'''

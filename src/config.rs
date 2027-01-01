@@ -31,12 +31,14 @@ fn default_max_bans_per_minute() -> usize {
 /// Longest ban allowed. Longer is a typo far more often than a wish.
 const MAX_BAN_SECS: u64 = 365 * 86_400;
 
-/// One log to watch: a systemd unit's journal, or a file.
+/// One log to watch: a systemd unit's journal, a container's, or a file.
 #[derive(Deserialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct WatchConfig {
     pub service: Option<String>,
     pub file: Option<PathBuf>,
+    /// A container whose output goes to the journal.
+    pub container: Option<String>,
     /// Which lines are failed logins: "sshd", another built-in filter, or
     /// the name of a file in `filters.d` next to the config.
     #[serde(default = "default_filter")]
@@ -61,12 +63,22 @@ impl WatchConfig {
         self.threshold.is_some() || self.window_secs.is_some() || self.ban_secs.is_some()
     }
 
-    /// For messages: the unit or file being watched.
+    /// For messages: the unit, container or file being watched.
     pub fn source(&self) -> String {
-        match (&self.service, &self.file) {
-            (Some(service), _) => service.clone(),
-            (None, Some(file)) => file.display().to_string(),
-            (None, None) => String::new(),
+        match (&self.service, &self.container, &self.file) {
+            (Some(name), _, _) | (None, Some(name), _) => name.clone(),
+            (None, None, Some(file)) => file.display().to_string(),
+            (None, None, None) => String::new(),
+        }
+    }
+
+    /// How journalctl finds the entries, unless it is a file.
+    pub fn journal(&self) -> Vec<String> {
+        match &self.container {
+            // Any user can write a CONTAINER_NAME to the journal. Docker and
+            // Podman do it as root, and nobody can fake the _UID.
+            Some(name) => vec!["_UID=0".to_string(), format!("CONTAINER_NAME={name}")],
+            None => vec!["-u".to_string(), self.source()],
         }
     }
 }
@@ -236,6 +248,19 @@ fn validate_limits(limits: &Limits, growth: &[u32]) -> Result<(), String> {
 }
 
 fn validate_watch(watch: &WatchConfig) -> Result<(), String> {
+    if let Some(name) = &watch.container {
+        if watch.service.is_some() || watch.file.is_some() {
+            return Err("each [[watch]] takes one of service, container and file".to_string());
+        }
+        if watch.filter == SSHD {
+            return Err(format!("container \"{name}\" needs a filter"));
+        }
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"_.-".contains(&b);
+        if name.is_empty() || !name.bytes().all(plain) {
+            return Err(format!("\"{name}\" can't be the name of a container"));
+        }
+        return Ok(());
+    }
     match (&watch.service, &watch.file) {
         (Some(_), None) => Ok(()),
         (None, Some(file)) if !file.is_absolute() => Err(format!(
@@ -247,7 +272,7 @@ fn validate_watch(watch: &WatchConfig) -> Result<(), String> {
                 .to_string(),
         ),
         (None, Some(_)) => Ok(()),
-        _ => Err("each [[watch]] needs either a service or a file".to_string()),
+        _ => Err("each [[watch]] needs a service, a container or a file".to_string()),
     }
 }
 
@@ -387,12 +412,19 @@ mod tests {
         for good in [
             "[[watch]]\nservice = 'postfix'\nfilter = 'postfix'",
             "[[watch]]\nfile = '/var/log/nginx/access.log'\nfilter = 'nginx'",
+            "[[watch]]\ncontainer = 'immich_server'\nfilter = 'immich'",
             "blocklists = ['blocklist-de-ssh', 'spamhaus-drop']",
         ] {
             assert_eq!(check(good), Ok(()), "{good}");
         }
         for (bad, why) in [
             ("[[watch]]\nfilter = 'nginx'", "service"),
+            (
+                "[[watch]]\ncontainer = 'a'\nservice = 'b'\nfilter = 'immich'",
+                "one of",
+            ),
+            ("[[watch]]\ncontainer = 'a b'\nfilter = 'immich'", "a b"),
+            ("[[watch]]\ncontainer = 'a'", "container"),
             (
                 "[[watch]]\nservice = 'a'\nfile = '/b'\nfilter = 'nginx'",
                 "service",

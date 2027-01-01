@@ -859,16 +859,23 @@ fn draw_health(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
     text(frame, inner, lines);
 
     let inner = card(frame, t, "Watching", bottom);
-    let wide = (inner.width as usize).saturating_sub(36).clamp(18, 48);
-    let head = format!("{:<wide$}{:<14}failures in 24 hours", "log", "filter");
+    let wide = (inner.width as usize).saturating_sub(43).clamp(18, 48);
+    let head = format!(
+        "{:<wide$}{:<16}{:<14}last 24 h",
+        "log", "filter", "ban after"
+    );
     let logs = app.cfg.watch.iter().enumerate().map(|(i, watch)| {
         // The end of a path says more than its start.
         let source = watch.source();
         let skip = source.chars().count().saturating_sub(wide - 2);
         let source: String = source.chars().skip(skip).collect();
+        let limits = app.cfg.limits(i);
+        let window = crate::state::duration(limits.window_secs);
+        let after = format!("{} in {window}", limits.threshold);
         Line::from(vec![
             Span::raw(format!("{source:<wide$}")),
-            Span::styled(format!("{:<14}", watch.filter), t.muted()),
+            Span::styled(format!("{:<16}", watch.filter), t.muted()),
+            Span::styled(format!("{after:<14}"), t.muted()),
             Span::styled(app.failures_on(i).to_string(), t.strong()),
         ])
     });

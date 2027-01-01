@@ -1,0 +1,14 @@
+# Authelia runs behind a proxy and takes the address from X-Forwarded-For.
+description = "Authelia: failed passwords and second factors"
+match = ['time="<TOKEN>" level=error msg="Unsuccessful <TOKEN> authentication attempt by user <TEXT> remote_ip=<IP>']
+
+[[example]]
+line = '''time="2027-01-01T03:21:07Z" level=error msg="Unsuccessful 1FA authentication attempt by user 'bob'" method=POST path=/api/firstfactor remote_ip=203.0.113.9'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''time="2027-01-01T03:21:09Z" level=error msg="Unsuccessful 1FA authentication attempt by user ''" error="user not found" method=POST path=/api/firstfactor remote_ip=203.0.113.9'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''time="2027-01-01T03:21:09Z" level=error msg="Error occurred getting details for user with username input 'x' which usually indicates they do not exist" error="user not found" method=POST path=/api/firstfactor remote_ip=203.0.113.9'''

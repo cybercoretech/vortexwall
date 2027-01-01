@@ -1,0 +1,10 @@
+# home-assistant.log in the config folder.
+description = "Home Assistant: failed logins"
+match = ["<TOKEN> <TOKEN> WARNING (MainThread) [homeassistant.components.http.ban] Login attempt or request with invalid authentication from <TOKEN> (<IP>). Requested URL: '<TEXT>'. (<TEXT>)"]
+
+[[example]]
+line = '''2027-01-01 03:26:01.068+00:00 WARNING (MainThread) [homeassistant.components.http.ban] Login attempt or request with invalid authentication from f6c4c2c3a0fb (203.0.113.9). Requested URL: '/auth/login_flow/14bb9cdcdfb10f98b78659275b674cad'. (ua (6.6.6.6). Requested URL: )'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''2027-01-01 03:26:01.303+00:00 WARNING (MainThread) [homeassistant.components.http.security_filter] Filtered a request with unsafe byte query string: /api/config?q=(6.6.6.6)'''

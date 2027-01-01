@@ -1,0 +1,17 @@
+# The log of the server container, with colors and without.
+description = "Immich: failed logins"
+match = [
+  "\u001b[33m[Nest] <NUM>  - \u001b[39m<TEXT> \u001b[33m   WARN\u001b[39m \u001b[33m[<TEXT>AuthService<TEXT>]\u001b[39m \u001b[33mFailed login attempt for user <TEXT> from ip address <IP>\u001b[39m",
+  "[Nest] <NUM>  - <TEXT>    WARN [<TEXT>AuthService<TEXT>] Failed login attempt for user <TEXT> from ip address <IP>",
+]
+
+[[example]]
+line = "\u001b[33m[Nest] 28  - \u001b[39m01/01/2027, 3:30:52 AM \u001b[33m   WARN\u001b[39m \u001b[33m[Api:AuthService~cna8ad0j]\u001b[39m \u001b[33mFailed login attempt for user bob@example.com from ip address 203.0.113.9\u001b[39m"
+ip = "203.0.113.9"
+
+[[example]]
+line = '''[Nest] 28  - 01/01/2027, 3:30:52 AM    WARN [Api:AuthService~cna8ad0j] Failed login attempt for user bob@example.com from ip address 203.0.113.9'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''[Nest] 28  - 01/01/2027, 3:30:52 AM     LOG [Api:EventRepository~cna8ad0j] Websocket Connect from ip address 203.0.113.9'''

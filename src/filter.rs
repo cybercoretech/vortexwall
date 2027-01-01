@@ -15,14 +15,101 @@ use serde::Deserialize;
 use std::net::IpAddr;
 use std::path::Path;
 
-const BUILT_IN: &[(&str, &str)] = &[
-    ("caddy", include_str!("../filters/caddy.toml")),
-    ("dovecot", include_str!("../filters/dovecot.toml")),
-    ("nginx", include_str!("../filters/nginx.toml")),
-    ("postfix", include_str!("../filters/postfix.toml")),
-    ("traefik", include_str!("../filters/traefik.toml")),
-    ("vaultwarden", include_str!("../filters/vaultwarden.toml")),
+/// A filter that comes with VortexWall. A program that can log in several
+/// formats has a file for each, and every one of them counts.
+struct BuiltIn {
+    name: &'static str,
+    files: &'static [&'static str],
+    /// For the `login-page` templates: the program, and its login page.
+    login_page: Option<(&'static str, &'static str)>,
+}
+
+const LOGIN_PAGE: &[&str] = &[
+    include_str!("../filters/login-page.toml"),
+    include_str!("../filters/login-page-caddy.toml"),
+    include_str!("../filters/login-page-traefik.toml"),
 ];
+
+const fn built_in(name: &'static str, files: &'static [&'static str]) -> BuiltIn {
+    BuiltIn {
+        name,
+        files,
+        login_page: None,
+    }
+}
+
+const fn login_page(name: &'static str, program: &'static str, page: &'static str) -> BuiltIn {
+    BuiltIn {
+        name,
+        files: LOGIN_PAGE,
+        login_page: Some((program, page)),
+    }
+}
+
+const BUILT_IN: &[BuiltIn] = &[
+    built_in("apache", &[include_str!("../filters/apache.toml")]),
+    built_in(
+        "authelia",
+        &[
+            include_str!("../filters/authelia.toml"),
+            include_str!("../filters/authelia-json.toml"),
+        ],
+    ),
+    built_in("authentik", &[include_str!("../filters/authentik.toml")]),
+    built_in("caddy", &[include_str!("../filters/caddy.toml")]),
+    built_in("dovecot", &[include_str!("../filters/dovecot.toml")]),
+    login_page("forgejo", "Forgejo", "/user/login"),
+    login_page("gitea", "Gitea", "/user/login"),
+    built_in(
+        "grafana",
+        &[
+            include_str!("../filters/grafana.toml"),
+            include_str!("../filters/grafana-json.toml"),
+        ],
+    ),
+    built_in(
+        "home-assistant",
+        &[include_str!("../filters/home-assistant.toml")],
+    ),
+    built_in(
+        "immich",
+        &[
+            include_str!("../filters/immich.toml"),
+            include_str!("../filters/immich-json.toml"),
+        ],
+    ),
+    built_in("jellyfin", &[include_str!("../filters/jellyfin.toml")]),
+    built_in("nextcloud", &[include_str!("../filters/nextcloud.toml")]),
+    built_in("nginx", &[include_str!("../filters/nginx.toml")]),
+    built_in("postfix", &[include_str!("../filters/postfix.toml")]),
+    built_in("squid", &[include_str!("../filters/squid.toml")]),
+    built_in("traefik", &[include_str!("../filters/traefik.toml")]),
+    built_in(
+        "vaultwarden",
+        &[include_str!("../filters/vaultwarden.toml")],
+    ),
+    login_page("wordpress", "WordPress", "/wp-login.php"),
+];
+
+impl BuiltIn {
+    fn load(&self) -> Result<Filter, String> {
+        let mut all: Option<Filter> = None;
+        for file in self.files {
+            let filter = match self.login_page {
+                None => Filter::load(self.name, file)?,
+                Some((program, page)) => {
+                    let text = file.replace("PROGRAM", program).replace("PAGE", page);
+                    Filter::load(self.name, &text)?
+                }
+            };
+            match &mut all {
+                None => all = Some(filter),
+                Some(all) => all.shapes.extend(filter.shapes),
+            }
+        }
+        all.ok_or_else(|| format!("filter \"{}\" is empty", self.name))
+    }
+}
 
 /// What a filter file contains.
 #[derive(Deserialize)]
@@ -31,7 +118,7 @@ struct FilterFile {
     description: String,
     #[serde(default)]
     format: Format,
-    /// For JSON: the field with the address.
+    /// For JSON: the field with the address, unless <IP> is in one.
     ip: Option<String>,
     /// Text with placeholders, or for JSON, fields and what they hold.
     #[serde(rename = "match")]
@@ -60,10 +147,11 @@ struct Example {
 }
 
 /// The placeholders, and the characters each one stands for.
-const PLACEHOLDERS: [(&str, &str); 4] = [
+const PLACEHOLDERS: [(&str, &str); 5] = [
     ("<IP>", "[0-9a-fA-F:.]+"),
     ("<NUM>", "[0-9]+"),
     ("<TOKEN>", "[A-Za-z0-9._:/+=-]+"),
+    ("<SPACE>", " +"),
     ("<TEXT>", ".*"),
 ];
 
@@ -110,7 +198,7 @@ impl Pattern {
             }
             if let Some(name) = unknown_placeholder(rest) {
                 return Err(format!(
-                    "{name} is not a placeholder; use <IP>, <NUM>, <TOKEN> or <TEXT>"
+                    "{name} is not a placeholder; use <IP>, <NUM>, <TOKEN>, <SPACE> or <TEXT>"
                 ));
             }
             let literal = regex::escape(c.encode_utf8(&mut [0; 4]));
@@ -163,7 +251,8 @@ fn unknown_placeholder(text: &str) -> Option<&str> {
 #[derive(Clone)]
 pub struct Filter {
     pub description: String,
-    shape: Shape,
+    /// The formats it understands, usually one.
+    shapes: Vec<Shape>,
 }
 
 #[derive(Clone)]
@@ -195,13 +284,12 @@ impl Filter {
             (Format::Text, Some(_)) => {
                 return Err("ip = is for format = \"json\"; use <IP> in the text".to_string())
             }
-            (Format::Json, Some(ip)) => Shape::Json(Json::new(ip, &file.matches, &file.ignore)?),
-            (Format::Json, None) => {
-                return Err("format = \"json\" needs ip =, the field with the address".to_string())
+            (Format::Json, ip) => {
+                Shape::Json(Json::new(ip.as_deref(), &file.matches, &file.ignore)?)
             }
         };
         let filter = Self {
-            shape,
+            shapes: vec![shape],
             description: file.description,
         };
 
@@ -217,14 +305,10 @@ impl Filter {
                 ));
             }
         }
-        match &filter.shape {
-            Shape::Text(text) => text.attack(&file.matches, &file.examples)?,
-            Shape::Json(json) => {
-                if let Some(n) = json.untested(&file.examples) {
-                    return Err(format!(
-                        "no example with an ip fits match number {n}; add one"
-                    ));
-                }
+        for shape in &filter.shapes {
+            match shape {
+                Shape::Text(text) => text.attack(&file.matches, &file.examples)?,
+                Shape::Json(json) => json.attack(&file.examples)?,
             }
         }
         Ok(filter)
@@ -232,10 +316,10 @@ impl Filter {
 
     /// The address that failed to log in, if this line says one did.
     pub fn parse(&self, line: &str) -> Option<IpAddr> {
-        match &self.shape {
+        self.shapes.iter().find_map(|shape| match shape {
             Shape::Text(text) => text.parse(line),
             Shape::Json(json) => json.parse(line),
-        }
+        })
     }
 }
 
@@ -344,8 +428,8 @@ fn is_token_byte(b: u8) -> bool {
 /// A built-in filter, or `<name>.toml` from the user's own folder. With
 /// `enforce`, that file must be one only root can change.
 pub fn find(name: &str, dir: &Path, enforce: bool) -> Result<Filter, String> {
-    if let Some((_, text)) = BUILT_IN.iter().find(|(n, _)| *n == name) {
-        return Filter::load(name, text);
+    if let Some(built_in) = BUILT_IN.iter().find(|b| b.name == name) {
+        return built_in.load();
     }
     let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
     if name.is_empty() || !name.bytes().all(plain) {
@@ -355,7 +439,7 @@ pub fn find(name: &str, dir: &Path, enforce: bool) -> Result<Filter, String> {
     }
     let path = dir.join(name).with_extension("toml");
     let text = std::fs::read_to_string(&path).map_err(|e| {
-        let known: Vec<&str> = BUILT_IN.iter().map(|(n, _)| *n).collect();
+        let known: Vec<&str> = BUILT_IN.iter().map(|b| b.name).collect();
         format!(
             "no filter \"{name}\": {}: {e} (built in: sshd, {})",
             path.display(),

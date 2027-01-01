@@ -1,0 +1,11 @@
+description = "Authelia: failed passwords and second factors"
+format = "json"
+ip = "remote_ip"
+match = [{ msg = "Unsuccessful <TOKEN> authentication attempt by user <TEXT>" }]
+
+[[example]]
+line = '''{"level":"error","method":"POST","msg":"Unsuccessful 1FA authentication attempt by user 'bob'","path":"/api/firstfactor","remote_ip":"203.0.113.9","time":"2027-01-01T03:21:08Z"}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"error":"user not found","level":"error","method":"POST","msg":"Error occurred getting details for user with username input 'x' which usually indicates they do not exist","path":"/api/firstfactor","remote_ip":"203.0.113.9","time":"2027-01-01T03:21:10Z"}'''

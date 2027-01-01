@@ -1,0 +1,190 @@
+# Setting up each app
+
+Every app below was set up and attacked with wrong passwords, and its real log
+lines are the examples built into its filter. Add the block to
+`/etc/vortexwall/config.toml`, run `vortexwall --check`, then
+`sudo systemctl restart vortexwall-enforce`. Paths are examples; use yours.
+
+## First: which address ends up in the log?
+
+Most of these apps run behind a proxy (Caddy, nginx, Traefik) and learn the
+visitor's address from a header the proxy adds. Two things must be right, or
+VortexWall bans the wrong address:
+
+1. **The app believes your proxy.** Otherwise it logs the proxy's address.
+   Put the proxy in `allowlist` too.
+2. **The app believes nobody else.** Otherwise a visitor sends the header
+   themselves and gets anyone banned. Make sure the app can only be reached
+   through the proxy: publish its port as `127.0.0.1:3000:3000`, not
+   `3000:3000`.
+
+To check, log in with a wrong password from your phone with Wi-Fi off. The log
+must show the address your phone has on the internet.
+
+| App | Setting for 1 | Believes strangers unless you change it |
+|---|---|---|
+| Authelia | none needed | Yes, so never publish its port |
+| authentik | `AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS` | From private networks |
+| Forgejo | `REVERSE_PROXY_TRUSTED_PROXIES` | Yes, in its container image |
+| Gitea | `REVERSE_PROXY_TRUSTED_PROXIES` | No |
+| Grafana | none needed | Yes, so never publish its port |
+| Home Assistant | `use_x_forwarded_for`, `trusted_proxies` | No |
+| Immich | `IMMICH_TRUSTED_PROXIES` | From private networks |
+| Jellyfin | Dashboard → Networking → Known proxies | No |
+| Nextcloud | `trusted_proxies` | No |
+| Vaultwarden | `IP_HEADER` | Yes, so never publish its port |
+
+## Apps that only log to their container
+
+Some apps write no log file. Let Docker send the output to the system journal,
+in `compose.yml`:
+
+```yaml
+services:
+  immich-server:
+    container_name: immich_server
+    logging:
+      driver: journald
+```
+
+Then watch the container by its name:
+
+```toml
+[[watch]]
+container = "immich_server"
+filter = "immich"
+```
+
+This works with Docker, and with Podman run by root. Only entries written by
+root count, so other users on the machine can't fake them. Containers of an
+ordinary user can't be watched for the same reason. A line too long for one
+journal entry is skipped.
+
+## Authelia
+
+```toml
+[[watch]]
+container = "authelia"     # or file = "...", if you set log.file_path
+filter = "authelia"
+```
+
+Failed passwords and second factors, in text and JSON.
+
+## authentik
+
+```toml
+[[watch]]
+container = "authentik-server-1"
+filter = "authentik"
+```
+
+The server container, not the worker.
+
+## Forgejo and Gitea
+
+VortexWall reads the access log, which has one fixed format. Turn it on in
+`app.ini`.
+
+```ini
+[log]
+# Gitea
+logger.access.MODE = file
+# Forgejo
+ENABLE_ACCESS_LOG = true
+LOGGER_ACCESS_MODE = file
+
+[security]
+REVERSE_PROXY_TRUSTED_PROXIES = 127.0.0.1/32   # your proxy
+```
+
+```toml
+[[watch]]
+file = "/srv/gitea/gitea/log/access.log"
+filter = "gitea"           # or "forgejo"
+```
+
+Counts failed logins on the web page. Failed logins of `git` over HTTPS and
+SSH are not in there; for SSH through the system's own server, watch `sshd`.
+
+## Grafana
+
+```toml
+[[watch]]
+file = "/var/log/grafana/grafana.log"     # or container = "grafana"
+filter = "grafana"
+```
+
+Text and JSON.
+
+## Home Assistant
+
+```toml
+[[watch]]
+file = "/srv/homeassistant/home-assistant.log"
+filter = "home-assistant"
+```
+
+## Immich
+
+```toml
+[[watch]]
+container = "immich_server"
+filter = "immich"
+```
+
+Both settings of `IMMICH_LOG_FORMAT` work.
+
+## Jellyfin
+
+VortexWall reads Jellyfin's log as JSON, which keeps what a visitor types
+apart from what Jellyfin says. Create `logging.json` in its config folder, next to `logging.default.json`, and
+restart it. This adds a second log and leaves the normal one as it is:
+
+```json
+{"Serilog":{"WriteTo":{"VortexWall":{"Name":"File","Args":{"path":"%JELLYFIN_LOG_DIR%//vortexwall.json","formatter":"Serilog.Formatting.Json.JsonFormatter, Serilog"}}}}}
+```
+
+```toml
+[[watch]]
+file = "/srv/jellyfin/config/log/vortexwall.json"
+filter = "jellyfin"
+```
+
+## Nextcloud
+
+```toml
+[[watch]]
+file = "/srv/nextcloud/data/nextcloud.log"
+filter = "nextcloud"
+```
+
+`loglevel` must be 2 (the default) or lower.
+
+## WordPress
+
+WordPress doesn't log failed logins, so this reads the web server's access
+log: a login page that answers 200 is a failed login, a redirect is a good one.
+Apache, nginx, Caddy (JSON) and Traefik (JSON) work.
+
+```toml
+[[watch]]
+file = "/var/log/apache2/access.log"
+filter = "wordpress"
+threshold = 10
+```
+
+Logins through `xmlrpc.php` can't be told apart. Turn that off if you don't
+use it. Plugins that change the login page may need a filter of your own.
+
+## Squid
+
+```toml
+[[watch]]
+file = "/var/log/squid/access.log"
+filter = "squid"
+```
+
+Squid's own log format, which is the default.
+
+Privoxy has no logins, so there is nothing to watch. Just don't let it listen
+on the internet.

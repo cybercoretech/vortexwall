@@ -1,0 +1,12 @@
+# nextcloud.log in the data folder.
+description = "Nextcloud: failed logins"
+format = "json"
+ip = "remoteAddr"
+match = [{ message = "Login failed: <TEXT>" }]
+
+[[example]]
+line = '''{"reqId":"5ke1TVqtkm6TnVPgczfo","level":2,"time":"2027-01-01T03:25:35+00:00","remoteAddr":"203.0.113.9","user":"--","app":"no app in context","method":"POST","url":"/index.php/login","scriptName":"/index.php","message":"Login failed: x (Remote IP: 6.6.6.6)\"\n y (Remote IP: 203.0.113.9)","userAgent":"x","version":"35.0.4.3","data":[]}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"reqId":"5ke1TVqtkm6TnVPgczfo","level":2,"time":"2027-01-01T03:25:35+00:00","remoteAddr":"203.0.113.9","user":"--","app":"no app in context","method":"POST","url":"/index.php/login","scriptName":"/index.php","message":"Trusted domain error.","userAgent":"x","version":"35.0.4.3","data":[]}'''

@@ -142,6 +142,17 @@ pub fn import(dir: &Path, has_unit: &dyn Fn(&str) -> bool) -> Result<Import, Str
     })
 }
 
+const APPS: &str = "https://github.com/cybercoretech/vortexwall/blob/main/docs/apps.md";
+
+fn file_watch(source: String, filter: &'static str) -> Watch {
+    Watch {
+        kind: "file",
+        source,
+        filter,
+        own: Vec::new(),
+    }
+}
+
 impl Importer<'_> {
     /// A setting, or `None` with a note if it can't be worked out.
     fn get(&mut self, jail: &str, key: &str) -> Option<String> {
@@ -193,7 +204,13 @@ impl Importer<'_> {
                 let unit = if debian { "postfix@-" } else { "postfix" };
                 service(unit.to_string(), "postfix")
             }
-            "nginx-http-auth" => Ok(self.nginx(jail)),
+            "nginx-http-auth" => Ok(self.web(jail, "nginx", "/var/log/nginx/access.log")),
+            "apache-auth" => {
+                // Red Hat and Arch call it httpd.
+                let usual = ["/var/log/httpd/access_log", "/var/log/apache2/access.log"];
+                let found = usual.into_iter().find(|f| Path::new(f).exists());
+                Ok(self.web(jail, "apache", found.unwrap_or(usual[1])))
+            }
             "traefik-auth" => Err(
                 "VortexWall reads Traefik's access log as JSON. Set accessLog.format to json, then add it, see \"Watching more than SSH\" in the README"
                     .to_string(),
@@ -201,36 +218,51 @@ impl Importer<'_> {
             "recidive" => Err(
                 "not needed: repeat offenders are banned for longer on their own".to_string(),
             ),
-            name if name.starts_with("vaultwarden") || name.starts_with("bitwarden") => {
-                let files = self.log_files(jail);
-                if files.is_empty() {
-                    return Err("its log file wasn't found".to_string());
-                }
-                self.note(format!(
-                    "{jail}: read \"Before you add one\" in the README, about X-Real-IP"
-                ));
-                Ok(files
-                    .into_iter()
-                    .map(|source| Watch {
-                        kind: "file",
-                        source,
-                        filter: "vaultwarden",
-                        own: Vec::new(),
-                    })
-                    .collect())
-            }
-            _ => Err(format!(
-                "no filter for \"{filter}\" yet. You can write one, see \"Your own filters\" in the README"
+            "jellyfin" | "gitea" | "forgejo" | "immich" | "authentik" => Err(format!(
+                "VortexWall can watch it, but reads another log. See {APPS}"
             )),
+            name => self.app(jail, name),
         }
     }
 
-    /// fail2ban reads nginx's error log, VortexWall its access log.
-    fn nginx(&mut self, jail: &str) -> Vec<Watch> {
+    /// Programs of which both read the same log file.
+    fn app(&mut self, jail: &str, name: &str) -> Result<Vec<Watch>, String> {
+        let apps = [
+            ("authelia", "authelia"),
+            ("bitwarden", "vaultwarden"),
+            ("grafana", "grafana"),
+            ("hass", "home-assistant"),
+            ("home-assistant", "home-assistant"),
+            ("homeassistant", "home-assistant"),
+            ("nextcloud", "nextcloud"),
+            ("squid", "squid"),
+            ("vaultwarden", "vaultwarden"),
+        ];
+        let known = apps.iter().find(|(start, _)| name.starts_with(start));
+        let Some((_, filter)) = known else {
+            return Err(format!(
+                "no filter for \"{name}\" yet. You can write one, see \"Your own filters\" in the README"
+            ));
+        };
+        let files = self.log_files(jail);
+        if files.is_empty() {
+            return Err("its log file wasn't found".to_string());
+        }
+        self.note(format!(
+            "{jail}: read {APPS} about which addresses {filter} believes"
+        ));
+        Ok(files
+            .into_iter()
+            .map(|file| file_watch(file, filter))
+            .collect())
+    }
+
+    /// fail2ban reads a web server's error log, VortexWall its access log.
+    fn web(&mut self, jail: &str, filter: &'static str, usual: &str) -> Vec<Watch> {
         let logs = self.get(jail, "logpath").unwrap_or_default();
         let mut files = expand(&logs.replace("error", "access"));
         if files.is_empty() {
-            files.push("/var/log/nginx/access.log".to_string());
+            files.push(usual.to_string());
         }
         for file in &files {
             self.note(format!(
@@ -239,12 +271,7 @@ impl Importer<'_> {
         }
         files
             .into_iter()
-            .map(|source| Watch {
-                kind: "file",
-                source,
-                filter: "nginx",
-                own: Vec::new(),
-            })
+            .map(|file| file_watch(file, filter))
             .collect()
     }
 
