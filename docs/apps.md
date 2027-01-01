@@ -27,11 +27,15 @@ must show the address your phone has on the internet.
 | authentik | `AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS` | From private networks |
 | Forgejo | `REVERSE_PROXY_TRUSTED_PROXIES` | Yes, in its container image |
 | Gitea | `REVERSE_PROXY_TRUSTED_PROXIES` | No |
+| GitLab | `gitlab_rails['trusted_proxies']` | No |
 | Grafana | none needed | Yes, so never publish its port |
 | Home Assistant | `use_x_forwarded_for`, `trusted_proxies` | No |
 | Immich | `IMMICH_TRUSTED_PROXIES` | From private networks |
 | Jellyfin | Dashboard → Networking → Known proxies | No |
+| Keycloak | `KC_PROXY_HEADERS`, `KC_PROXY_TRUSTED_ADDRESSES` | No, until you set the first one. Then set both |
 | Nextcloud | `trusted_proxies` | No |
+| Nginx Proxy Manager | none needed, it is the proxy | From private networks and some clouds, see [below](#nginx-proxy-manager) |
+| Proxmox VE | none needed if you open it directly | No |
 | Vaultwarden | `IP_HEADER` | Yes, so never publish its port |
 
 ## Apps that only log to their container
@@ -106,6 +110,17 @@ filter = "gitea"           # or "forgejo"
 Counts failed logins on the web page. Failed logins of `git` over HTTPS and
 SSH are not in there; for SSH through the system's own server, watch `sshd`.
 
+## GitLab
+
+```toml
+[[watch]]
+file = "/var/log/gitlab/gitlab-rails/application_json.log"
+filter = "gitlab"
+```
+
+Counts failed logins on the web page. Failed logins of `git` over HTTPS and of
+the API aren't in this log; GitLab's own rate limits cover those.
+
 ## Grafana
 
 ```toml
@@ -150,6 +165,17 @@ file = "/srv/jellyfin/config/log/vortexwall.json"
 filter = "jellyfin"
 ```
 
+## Keycloak
+
+```toml
+[[watch]]
+container = "keycloak"            # or service = "keycloak"
+filter = "keycloak"
+```
+
+Both settings of `KC_LOG_CONSOLE_OUTPUT` work, as long as the format of the
+lines is the normal one.
+
 ## Nextcloud
 
 ```toml
@@ -159,6 +185,50 @@ filter = "nextcloud"
 ```
 
 `loglevel` must be 2 (the default) or lower.
+
+## Nginx Proxy Manager
+
+Every proxy host has a log of its own. The number is in the file name, in the
+order you created them:
+
+```toml
+[[watch]]
+file = "/srv/npm/data/logs/proxy-host-1_access.log"
+filter = "nginx-proxy-manager"
+threshold = 15
+```
+
+Nginx Proxy Manager takes the address from an `X-Real-IP` header if the
+request comes from a private network or from Cloudflare or CloudFront. Without
+another proxy in front of it, turn that off: put this line in
+`data/nginx/custom/server_proxy.conf`, then restart it.
+
+```nginx
+set_real_ip_from 127.0.0.1;
+```
+
+With another proxy in front, name that one there instead, and make sure
+visitors can't get past it.
+
+This counts wrong passwords for an access list. The log doesn't say whether a
+password was sent, so the first visit, before the browser asks for one, counts
+as well. That's why the threshold is higher here.
+
+Logins that an app behind it refuses aren't counted: watch the app itself. For
+bots looking for holes, add the same file again with `filter = "web-scanner"`.
+Failed logins to Nginx Proxy Manager's own page aren't in any log with an
+address, so don't open port 81 to the internet.
+
+## Proxmox VE
+
+```toml
+[[watch]]
+service = "pvedaemon"
+filter = "proxmox"
+```
+
+Covers the web interface and logins through the API. Use the service as shown,
+not a log file. Failed API tokens aren't logged with an address.
 
 ## WordPress
 

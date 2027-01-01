@@ -229,7 +229,13 @@ impl Importer<'_> {
             "recidive" => Err(
                 "not needed: repeat offenders are banned for longer on their own".to_string(),
             ),
-            "jellyfin" | "gitea" | "forgejo" | "immich" | "authentik" => Err(format!(
+            "proxmox" | "proxmox-ve" | "pve" => service("pvedaemon".to_string(), "proxmox"),
+            "npm" | "nginx-proxy-manager" => Ok(self.web(
+                jail,
+                "nginx-proxy-manager",
+                "/data/logs/proxy-host-1_access.log",
+            )),
+            "gitlab" | "keycloak" | "jellyfin" | "gitea" | "forgejo" | "immich" | "authentik" => Err(format!(
                 "VortexWall can watch it, but reads another log. See {APPS}"
             )),
             name => self.app(jail, name),

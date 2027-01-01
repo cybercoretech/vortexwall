@@ -23,3 +23,12 @@ rustix = { version = "1.1", default-features = false, features = ["std", "thread
 [[bin]]
 name = "vortexwall"
 path = "src/main.rs"
+
+# The filters' self-checks run a lot of patterns, which takes half a minute in
+# the tests otherwise.
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.aho-corasick]
+opt-level = 3
+[profile.dev.package.memchr]
+opt-level = 3

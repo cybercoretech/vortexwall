@@ -101,6 +101,12 @@ fn log_files_are_read_with_their_own_times() {
     );
     assert_eq!(line_time(&line), Some(now.timestamp().as_second() as u64));
     assert_eq!(line_time("bad login [bob] from 1.2.3.4"), None);
+    // Keycloak puts a comma before the milliseconds.
+    assert_eq!(
+        line_time("2026-12-31 23:05:03,860 WARN  [org.keycloak.events] (x) y"),
+        line_time("2026-12-31 23:05:03.860 x"),
+    );
+    assert!(line_time("2026-12-31 23:05:03,860 x").is_some());
     for line in [
         r#"{"level":"info","ts":1798754703.46,"msg":"x"}"#,
         r#"{"time":"2026-12-31T22:05:03Z","msg":"x"}"#,

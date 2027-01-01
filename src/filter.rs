@@ -81,6 +81,12 @@ const BUILT_IN: &[BuiltIn] = &[
         login_page: Some(("Gitea", "/user/login")),
     },
     BuiltIn {
+        name: "gitlab",
+        source: r#"file = "/var/log/gitlab/gitlab-rails/application_json.log""#,
+        files: &[include_str!("../filters/gitlab.toml")],
+        login_page: None,
+    },
+    BuiltIn {
         name: "grafana",
         source: r#"file = "/var/log/grafana/grafana.log""#,
         files: &[
@@ -111,6 +117,15 @@ const BUILT_IN: &[BuiltIn] = &[
         login_page: None,
     },
     BuiltIn {
+        name: "keycloak",
+        source: r#"container = "keycloak""#,
+        files: &[
+            include_str!("../filters/keycloak.toml"),
+            include_str!("../filters/keycloak-json.toml"),
+        ],
+        login_page: None,
+    },
+    BuiltIn {
         name: "nextcloud",
         source: r#"file = "/srv/nextcloud/data/nextcloud.log""#,
         files: &[include_str!("../filters/nextcloud.toml")],
@@ -123,9 +138,21 @@ const BUILT_IN: &[BuiltIn] = &[
         login_page: None,
     },
     BuiltIn {
+        name: "nginx-proxy-manager",
+        source: r#"file = "/srv/npm/data/logs/proxy-host-1_access.log""#,
+        files: &[include_str!("../filters/nginx-proxy-manager.toml")],
+        login_page: None,
+    },
+    BuiltIn {
         name: "postfix",
         source: r#"service = "postfix""#,
         files: &[include_str!("../filters/postfix.toml")],
+        login_page: None,
+    },
+    BuiltIn {
+        name: "proxmox",
+        source: r#"service = "pvedaemon""#,
+        files: &[include_str!("../filters/proxmox.toml")],
         login_page: None,
     },
     BuiltIn {
@@ -153,6 +180,7 @@ const BUILT_IN: &[BuiltIn] = &[
             include_str!("../filters/web-scanner.toml"),
             include_str!("../filters/web-scanner-caddy.toml"),
             include_str!("../filters/web-scanner-traefik.toml"),
+            include_str!("../filters/web-scanner-npm.toml"),
         ],
         login_page: None,
     },
@@ -249,7 +277,7 @@ type Lists = BTreeMap<String, Vec<String>>;
 
 fn check_lists(lists: &Lists) -> Result<(), String> {
     for (name, words) in lists {
-        let taken = PLACEHOLDERS.iter().any(|(p, _)| *p == format!("<{name}>"));
+        let taken = PLACEHOLDERS.iter().any(|(p, ..)| *p == format!("<{name}>"));
         if taken || name.is_empty() || !name.bytes().all(|b| b.is_ascii_uppercase()) {
             return Err(format!(
                 "a list can't be called \"{name}\"; use capital letters, and no name that is taken"
@@ -282,13 +310,26 @@ struct Example {
 }
 
 /// The placeholders, and the characters each one stands for.
-const PLACEHOLDERS: [(&str, &str); 5] = [
-    ("<IP>", "[0-9a-fA-F:.]+"),
-    ("<NUM>", "[0-9]+"),
-    ("<TOKEN>", "[A-Za-z0-9._:/+=-]+"),
-    ("<SPACE>", " +"),
-    ("<TEXT>", ".*"),
+const PLACEHOLDERS: [(&str, &str, Hole); 6] = [
+    ("<IP>", "[0-9a-fA-F:.]+", Hole::Word),
+    ("<NUM>", "[0-9]+", Hole::Word),
+    ("<TOKEN>", "[A-Za-z0-9._:/+=-]+", Hole::Word),
+    ("<SPACE>", " +", Hole::Word),
+    ("<QUOTED>", r#"(?:[^"\\]|\\.)*"#, Hole::Quoted),
+    ("<TEXT>", ".*", Hole::Text),
 ];
+
+/// Who decides what ends up in a placeholder.
+#[derive(Clone, Copy, PartialEq)]
+enum Hole {
+    /// The program itself.
+    Word,
+    /// Anyone.
+    Text,
+    /// Anyone, but the program puts a backslash before a quote, or writes it
+    /// as a code that starts with one.
+    Quoted,
+}
 
 /// One line shape. Kept twice, reading free text as long as possible and as
 /// short as possible: if the two disagree on the address, the line can be
@@ -297,8 +338,8 @@ const PLACEHOLDERS: [(&str, &str); 5] = [
 struct Pattern {
     longest: Regex,
     shortest: Regex,
-    /// For each placeholder except <IP>: does it stand for free text?
-    free_text: Vec<bool>,
+    /// Each placeholder except <IP>.
+    holes: Vec<Hole>,
 }
 
 impl Pattern {
@@ -312,21 +353,23 @@ impl Pattern {
     /// The pattern, and how many addresses are in it.
     fn parse(text: &str, lists: &Lists) -> Result<(Self, usize), String> {
         let (mut long, mut short) = ("(?s)^".to_string(), "(?s)^".to_string());
-        let mut free_text = Vec::new();
+        let mut holes = Vec::new();
         let mut addresses = 0;
         let mut rest = text;
         while let Some(c) = rest.chars().next() {
-            let found = PLACEHOLDERS.iter().find(|(name, _)| rest.starts_with(name));
-            if let Some((name, class)) = found {
+            let found = PLACEHOLDERS
+                .iter()
+                .find(|(name, ..)| rest.starts_with(name));
+            if let Some((name, class, hole)) = found {
                 if *name == "<IP>" {
                     addresses += 1;
                     long.push_str(&format!("(?P<ip>{class})"));
                     short.push_str(&format!("(?P<ip>{class})"));
                 } else {
-                    let n = free_text.len();
+                    let n = holes.len();
                     long.push_str(&format!("(?P<g{n}>{class})"));
                     short.push_str(&format!("(?P<g{n}>{class}?)"));
-                    free_text.push(*name == "<TEXT>");
+                    holes.push(*hole);
                 }
                 rest = &rest[name.len()..];
                 continue;
@@ -341,7 +384,7 @@ impl Pattern {
                     continue;
                 }
                 return Err(format!(
-                    "{name} is not a placeholder; use <IP>, <NUM>, <TOKEN>, <SPACE>, <TEXT> or a list of your own"
+                    "{name} is not a placeholder; use <IP>, <NUM>, <TOKEN>, <SPACE>, <QUOTED>, <TEXT> or a list of your own"
                 ));
             }
             let literal = regex::escape(c.encode_utf8(&mut [0; 4]));
@@ -356,7 +399,7 @@ impl Pattern {
         let pattern = Self {
             longest: compile(long)?,
             shortest: compile(short)?,
-            free_text,
+            holes,
         };
         Ok((pattern, addresses))
     }
@@ -367,7 +410,28 @@ impl Pattern {
 
     /// Both readings of the line.
     fn readings(&self, line: &str) -> [Option<IpAddr>; 2] {
-        [&self.longest, &self.shortest].map(|re| re.captures(line)?["ip"].parse().ok())
+        [&self.longest, &self.shortest].map(|re| {
+            // Some programs write 203.0.113.9 as ::ffff:203.0.113.9.
+            let ip: IpAddr = re.captures(line)?["ip"].parse().ok()?;
+            Some(ip.to_canonical())
+        })
+    }
+
+    /// Some example shows an escaped character inside a <QUOTED>, if there
+    /// is one in this pattern.
+    fn escapes_proven(&self, examples: &[Example]) -> bool {
+        let quoted: Vec<String> = (self.holes.iter().enumerate())
+            .filter(|(_, hole)| **hole == Hole::Quoted)
+            .map(|(n, _)| format!("g{n}"))
+            .collect();
+        let escaped = |example: &Example| {
+            let captures = self.longest.captures(&example.line);
+            captures.is_some_and(|c| {
+                let mut texts = quoted.iter().filter_map(|name| c.name(name));
+                texts.any(|text| text.as_str().contains('\\'))
+            })
+        };
+        quoted.is_empty() || examples.iter().any(escaped)
     }
 
     fn address(&self, line: &str) -> Option<IpAddr> {
@@ -505,6 +569,12 @@ impl Text {
             if !tried {
                 return Err(format!("no example with an ip fits {text}; add one"));
             }
+            if !pattern.escapes_proven(examples) {
+                return Err(format!(
+                    "<QUOTED> is only safe if the program escapes quotes. Log in as a\"b and \
+                     add that line as an example for {text}, or use <TEXT>"
+                ));
+            }
         }
         Ok(())
     }
@@ -537,15 +607,19 @@ impl Text {
         let starts: Vec<usize> = cuts.iter().copied().filter(|c| *c <= from).collect();
         let ends: Vec<usize> = cuts.iter().copied().filter(|c| *c >= to).collect();
 
-        for (n, free) in pattern.free_text.iter().enumerate() {
+        for (n, kind) in pattern.holes.iter().enumerate() {
             let hole = captures.name(&format!("g{n}"))?;
             for start in &starts {
                 for end in &ends {
                     let payload = &fake[*start..*end];
                     // The program itself vouches for what these can hold.
-                    if !free && !payload.bytes().all(is_token_byte) {
+                    if *kind == Hole::Word && !payload.bytes().all(is_token_byte) {
                         continue;
                     }
+                    let payload = match kind {
+                        Hole::Quoted => payload.replace('\\', r"\\").replace('"', "\\\""),
+                        _ => payload.to_string(),
+                    };
                     let forged =
                         format!("{}{payload}{}", &line[..hole.start()], &line[hole.end()..]);
                     let fooled = self

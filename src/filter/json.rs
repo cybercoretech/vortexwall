@@ -135,7 +135,8 @@ fn fits(entry: &Value, fields: &Fields) -> bool {
 /// An address, also in the "address:port" some programs write.
 fn address(text: &str) -> Option<IpAddr> {
     let with_port = |_| text.parse::<SocketAddr>().map(|a| a.ip());
-    text.parse().or_else(with_port).ok()
+    let ip: IpAddr = text.parse().or_else(with_port).ok()?;
+    Some(ip.to_canonical())
 }
 
 /// The value at a path. A name in the log may contain dots itself.

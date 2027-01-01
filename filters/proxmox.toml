@@ -1,0 +1,13 @@
+# Failed logins to the web interface and the API, as pvedaemon logs them.
+# Watch the service, not a log file. The address comes first, so nothing in
+# the username can be mistaken for it.
+description = "Proxmox VE: failed logins"
+match = ['authentication failure; rhost=<IP> user=<TEXT>']
+
+[[example]]
+line = '''authentication failure; rhost=::ffff:203.0.113.9 user=root@pam msg=Authentication failure'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''authentication failure; rhost=::ffff:203.0.113.9 user=q;rhost=6.6.6.3@pve msg=no such user ('q;rhost=6.6.6.3@pve')'''
+ip = "203.0.113.9"
