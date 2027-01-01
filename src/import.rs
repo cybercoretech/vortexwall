@@ -162,7 +162,7 @@ const OTHER_LOG: [&str; 16] = [
     "roundcube-auth",
 ];
 
-const APPS: &str = "https://github.com/cybercoretech/vortexwall/blob/main/docs/apps.md";
+pub const APPS: &str = "https://github.com/cybercoretech/vortexwall/blob/main/docs/apps.md";
 
 /// Red Hat and Arch call it httpd.
 fn apache_log() -> &'static str {
@@ -483,7 +483,7 @@ impl Importer<'_> {
 
 /// The files in a `logpath`, one pattern per line. Only the file name may
 /// have a `*`. A plain path counts whether or not it is there.
-fn expand(logpath: &str) -> Vec<String> {
+pub fn expand(logpath: &str) -> Vec<String> {
     let mut files = Vec::new();
     for line in logpath.lines() {
         // "tail" or "head" can follow the path.
@@ -568,7 +568,7 @@ fn write(
     text
 }
 
-fn systemd_has(unit: &str) -> bool {
+pub fn systemd_has(unit: &str) -> bool {
     [
         "/etc/systemd/system",
         "/usr/lib/systemd/system",
@@ -583,6 +583,12 @@ fn systemd_has(unit: &str) -> bool {
 pub fn run(dir: &Path) -> Result<(), String> {
     let result = import(dir, &systemd_has)?;
     print!("{}", result.config);
+    explain(&result);
+    Ok(())
+}
+
+/// What was carried over, and what wasn't.
+pub fn explain(result: &Import) {
     let say = |line: String| eprintln!("{}", printable(&line));
     if !result.carried.is_empty() {
         say(format!("Carried over: {}", result.carried.join(", ")));
@@ -602,7 +608,6 @@ pub fn run(dir: &Path) -> Result<(), String> {
             say(format!("  {note}"));
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]

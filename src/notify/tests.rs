@@ -23,13 +23,13 @@ fn scan(net: &str) -> Event {
 #[test]
 fn scans_are_told_apart_from_bans() {
     let all = settings(SLACK);
-    let only = all.message(vec![scan("192.168.88.10")]);
+    let only = all.message(vec![scan("192.168.0.10")]);
     assert_eq!(
         only.title,
         "VortexWall saw 1 address scanning ports on web1"
     );
-    assert_eq!(only.text, "192.168.88.10 tried many ports (not banned)");
-    let both = all.message(vec![event("198.51.100.1", 0), scan("192.168.88.10")]);
+    assert_eq!(only.text, "192.168.0.10 tried many ports (not banned)");
+    let both = all.message(vec![event("198.51.100.1", 0), scan("192.168.0.10")]);
     assert_eq!(
         both.title,
         "VortexWall banned 1 address and saw 1 scanning ports on web1"
@@ -40,7 +40,7 @@ fn scans_are_told_apart_from_bans() {
     let request = hook.send[0].request(&both).unwrap().replace('\\', "");
     let (bans, scans) = request.split_once("\"scans\":").unwrap();
     assert!(bans.contains("198.51.100.1\",\"secs") && !bans.contains("\"net\":\"192.168"));
-    assert!(scans.contains("\"net\":\"192.168.88.10\""), "{scans}");
+    assert!(scans.contains("\"net\":\"192.168.0.10\""), "{scans}");
 }
 
 #[test]

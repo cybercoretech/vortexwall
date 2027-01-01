@@ -32,7 +32,7 @@ mod tests {
     use super::*;
 
     // The format of a real line, 2026-12-31.
-    const SYN: &str = "[UFW BLOCK] IN=enp5s0 OUT= MAC=02:00:00:00:00:01:02:00:00:00:00:02:08:00 SRC=192.168.88.10 DST=192.168.88.7 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=10219 DF PROTO=TCP SPT=38812 DPT=2 WINDOW=65535 RES=0x00 SYN URGP=0 ";
+    const SYN: &str = "[UFW BLOCK] IN=enp5s0 OUT= MAC=02:00:00:00:00:01:02:00:00:00:00:02:08:00 SRC=192.168.0.10 DST=192.168.0.7 LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=10219 DF PROTO=TCP SPT=38812 DPT=2 WINDOW=65535 RES=0x00 SYN URGP=0 ";
 
     fn probe(ip: &str, port: u16) -> Option<Seen> {
         let ip = ip.parse().unwrap();
@@ -41,11 +41,11 @@ mod tests {
 
     #[test]
     fn a_blocked_connection_gives_the_address_and_port() {
-        assert_eq!(read(SYN), probe("192.168.88.10", 2));
-        let v6 = SYN.replace("192.168.88.10", "2001:0db8:0000:0000:0000:0000:0000:0009");
+        assert_eq!(read(SYN), probe("192.168.0.10", 2));
+        let v6 = SYN.replace("192.168.0.10", "2001:0db8:0000:0000:0000:0000:0000:0009");
         assert_eq!(read(&v6), probe("2001:db8::9", 2));
         let limited = SYN.replace("[UFW BLOCK]", "[UFW LIMIT BLOCK]");
-        assert_eq!(read(&limited), probe("192.168.88.10", 2));
+        assert_eq!(read(&limited), probe("192.168.0.10", 2));
     }
 
     #[test]
@@ -59,7 +59,7 @@ mod tests {
             ("[UFW BLOCK]", "usb 1-1: Product: [UFW BLOCK]"),
             // What this machine sends itself.
             ("IN=enp5s0 OUT=", "IN= OUT=enp5s0"),
-            ("SRC=192.168.88.10", "SRC=nobody"),
+            ("SRC=192.168.0.10", "SRC=nobody"),
             ("DPT=2", "DPT=99999"),
         ] {
             let line = SYN.replace(from, to);

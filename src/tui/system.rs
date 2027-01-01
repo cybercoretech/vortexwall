@@ -144,7 +144,11 @@ pub fn checks(cfg: &AppConfig, system: &System) -> Vec<(Check, String, String)> 
     add(ok(running && system.at_boot), "Service", what);
 
     match &system.config {
-        None => add(Check::Ok, "Config", "no file, using the defaults".into()),
+        None => add(
+            Check::Ok,
+            "Config",
+            "no file, using the defaults. To make one: vortexwall --guided-setup".into(),
+        ),
         Some(path) => {
             let (who, trusted) = match system.config_trusted {
                 true => ("only root can change it", true),
