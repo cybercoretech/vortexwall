@@ -19,13 +19,39 @@ ports are open, VortexWall decides who may no longer knock. See
 
 ## 📦 Install
 
+**Debian 12 or newer, Ubuntu 22.04 or newer** (on ARM: `aarch64` instead of `x86_64`):
+
+```bash
+curl -fsSLO https://github.com/cybercoretech/vortexwall/releases/latest/download/vortexwall-x86_64.deb
+sudo apt install ./vortexwall-x86_64.deb
+```
+
+**Fedora, RHEL 9 or newer, Rocky, AlmaLinux:**
+
+```bash
+sudo dnf install https://github.com/cybercoretech/vortexwall/releases/latest/download/vortexwall-x86_64.rpm
+```
+
+The packages come with 0.6.0 and later. They install the services too, but
+start nothing. To begin, without banning anyone yet:
+
+```bash
+sudo systemctl enable --now vortexwall
+sudo vortexwall --tui
+```
+
+There is no package repository yet, so for a new version, run the same commands
+again. What was running is restarted in the same mode, and bans stay. Removing
+the package lifts every ban. Your settings in `/etc/vortexwall` and the ban
+history in `/var/lib/private/vortexwall` stay until you delete them.
+
+**Only the program, on any Linux** (x86_64 or aarch64), into `~/.local/bin`:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cybercoretech/vortexwall/main/install.sh | sh
 ```
 
-Downloads the latest release for your platform (Linux, x86_64 or
-aarch64), verifies its SHA-256 checksum, and installs `vortexwall`
-to `~/.local/bin`. Or build from source with `cargo build --release`.
+Or build it yourself with `cargo build --release`.
 
 From 0.2.0 on, releases are signed. To check that a download was really built
 by this repository's release workflow, with the [GitHub CLI](https://cli.github.com):
@@ -36,7 +62,7 @@ gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercor
 
 ## 🚀 What it does
 
-- Watches failed logins on `sshd` and 18 other programs, from web and mail servers to Nextcloud, Jellyfin and Home Assistant, in the systemd journal, a log file or a container
+- Watches failed logins on `sshd` and more than 30 other programs, from web and mail servers to Nextcloud, Jellyfin and Home Assistant, in the systemd journal, a log file or a container
 - **Your own filters** — plain text with placeholders, no regex. A filter that a made-up username could fool is refused
 - **Bots probing your website** (optional) — bans whoever keeps asking for `/.env`, `/wp-login.php` and other things you don't have
 - **Port scans** (optional) — bans strangers who try many ports, and tells you when a device on your own network does
@@ -149,7 +175,7 @@ max_bans_per_minute = 120      # brake on new bans
 blocklists = []                # see "Blocklists"
 
 [[watch]]
-service = "sshd"               # "ssh" on Debian and Ubuntu
+service = "sshd"               # also finds "ssh", its name on Debian and Ubuntu
 ```
 
 After a change, `vortexwall --check` tells you whether the config and every
@@ -560,8 +586,9 @@ vortexwall --admin --status
 journalctl -u vortexwall -u vortexwall-enforce -f
 ```
 
-Install as root-owned files. The service holds `CAP_NET_ADMIN`, so its
-binary must not be writable by your user:
+The `.deb` and the `.rpm` have already done this. By hand, install root-owned
+files. The service holds `CAP_NET_ADMIN`, so its binary must not be writable by
+your user:
 
 ```bash
 sudo install -m 755 target/release/vortexwall /usr/local/bin/vortexwall
@@ -605,7 +632,9 @@ Wi-Fi). Manual use doesn't need it.
 
 ## 🛑 How to fully kill this
 
-This removes the service and everything it put in the firewall:
+With a package: `sudo apt remove vortexwall` or `sudo dnf remove vortexwall`.
+Installed by hand, this removes the service and everything it put in the
+firewall:
 
 ```bash
 sudo systemctl disable --now vortexwall vortexwall-enforce vortexwall-notify vortexwall-blocklists.timer
@@ -633,6 +662,7 @@ either way — it's all in the one table `--teardown` deletes.
 - [x] Ban notifications
 - [x] Import of fail2ban's settings
 - [x] Port scans
+- [x] Packages for Debian, Ubuntu, Fedora and RHEL
 
 ## 📄 License
 

@@ -1,0 +1,28 @@
+#!/bin/bash
+# stage <binary> <folder>: lay out everything a package installs. Used for the
+# .deb, the .rpm and the AUR. Installing by hand goes to /usr/local instead,
+# so the paths in the units and the toggle are changed here.
+set -euo pipefail
+
+binary=$(realpath "$1")
+mkdir -p "$2"
+root=$(realpath "$2")
+cd "$(dirname "$(realpath "$0")")/.."
+
+place() { # mode, file, folder
+    local to="$root$3/${2##*/}"
+    install -Dm"$1" "$2" "$to"
+    sed -i 's#/usr/local/s\?bin#/usr/bin#g' "$to"
+}
+
+install -Dm755 "$binary" "$root/usr/bin/vortexwall"
+place 755 scripts/vortexwall-toggle /usr/bin
+for unit in systemd/*.service systemd/*.timer; do
+    place 644 "$unit" /usr/lib/systemd/system
+done
+for doc in docs/apps.md config.example.toml notify.example.toml \
+    systemd/vortexwall-toggle.sudoers.example LICENSE; do
+    place 644 "$doc" /usr/share/doc/vortexwall
+done
+# As it is: it explains both ways of installing.
+install -Dm644 README.md "$root/usr/share/doc/vortexwall/README.md"

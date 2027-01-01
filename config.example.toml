@@ -32,7 +32,7 @@ max_bans_per_minute = 120   # brake, in case something goes badly wrong
 blocklists = []
 
 [[watch]]
-service = "sshd"    # systemd unit whose journal is watched ("ssh" on Debian/Ubuntu)
+service = "sshd"    # systemd unit whose journal is watched (also finds "ssh", its name on Debian and Ubuntu)
 
 # Port scans, from what ufw refused: bans strangers, and only reports devices on
 # your own network. It counts different ports, by default 5 within 60 seconds.

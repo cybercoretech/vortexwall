@@ -94,6 +94,11 @@ impl WatchConfig {
             Some(name) => vec!["_UID=0".to_string(), format!("CONTAINER_NAME={name}")],
             // Set by the journal itself: no program can write as the kernel.
             None if self.is_port_scan() => vec!["_TRANSPORT=kernel".to_string()],
+            // Debian and Ubuntu call it ssh, the others sshd. With the wrong
+            // name nothing would be found, and nothing would say so.
+            None if self.filter == SSHD && ["ssh", "sshd"].contains(&self.source().as_str()) => {
+                ["-u", "sshd", "-u", "ssh"].map(String::from).to_vec()
+            }
             None => {
                 let mut entries = vec!["-u".to_string(), self.source()];
                 if self.syslog_only {
@@ -456,6 +461,22 @@ mod tests {
         assert_eq!(limits(0), (4, 600, 60));
         assert_eq!(limits(1), (20, 600, 60));
         assert!(!cfg.watch[0].has_own_limits() && cfg.watch[1].has_own_limits());
+    }
+
+    #[test]
+    fn ssh_logins_are_found_under_both_names_of_the_service() {
+        // Debian and Ubuntu call it ssh, the others sshd.
+        for name in ["ssh", "sshd"] {
+            let text = format!("[[watch]]\nservice = '{name}'");
+            let cfg: AppConfig = toml::from_str(&text).unwrap();
+            assert_eq!(cfg.watch[0].journal(), ["-u", "sshd", "-u", "ssh"]);
+        }
+        let other: AppConfig = toml::from_str(
+            "[[watch]]\nservice = 'sshd-lan'\n[[watch]]\nservice = 'ssh'\nfilter = 'x'",
+        )
+        .unwrap();
+        assert_eq!(other.watch[0].journal(), ["-u", "sshd-lan"]);
+        assert_eq!(other.watch[1].journal(), ["-u", "ssh"]);
     }
 
     #[test]
