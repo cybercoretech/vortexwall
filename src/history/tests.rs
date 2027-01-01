@@ -111,6 +111,16 @@ fn log_files_are_read_with_their_own_times() {
     ] {
         assert_eq!(line_time(line), Some(1_798_754_703), "{line}");
     }
+    for line in [
+        "2026-12-31 22:05:03.068+00:00 WARNING (MainThread) [x] bad",
+        "1798754703.756      0 1.2.3.4 TCP_DENIED/407 1 GET http://x/ - HIER_NONE/- -",
+        "time=\"2026-12-31T22:05:03Z\" level=error msg=\"x\"",
+        "logger=context userId=0 uname= t=2026-12-31T22:05:03.35Z level=info",
+        r#"{"timestamp": "2026-12-31T22:05:03.458286"}"#,
+        r#"{"Timestamp":"2026-12-31T22:05:03.4718318+00:00"}"#,
+    ] {
+        assert_eq!(line_time(line), Some(1_798_754_703), "{line}");
+    }
     assert_eq!(line_time(r#"{"a":"[31/Dec/2026:23:05:03 +0100]"}"#), None);
 }
 
@@ -136,5 +146,6 @@ fn a_file_without_times_is_reported_not_guessed() {
 #[test]
 fn journal_entries_keep_their_time() {
     let raw = br#"{"MESSAGE":"hi","__REALTIME_TIMESTAMP":"1798750000123456"}"#;
-    assert_eq!(journal_entry(raw), Some((NOW, "hi".to_string())));
+    let entry = journal_entry(raw, &mut Journal::default());
+    assert_eq!(entry, Some((NOW, "hi".to_string())));
 }

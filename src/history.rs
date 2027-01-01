@@ -6,6 +6,7 @@ use crate::detector;
 use crate::engine::{Action, Engine, Seen};
 use crate::lines::{Lines, MAX_LINE};
 use crate::net::Net;
+use crate::reader::{Journal, JOURNAL_FIELDS};
 use crate::state::State;
 use jiff::{civil, tz::TimeZone, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,8 +28,8 @@ pub struct Entry {
 /// Hand every line of one log since `since` to `each`, with its time.
 /// Returns false if the log couldn't be read, or its lines have no times.
 pub fn read(watch: &WatchConfig, since: u64, until: u64, mut each: impl FnMut(u64, &str)) -> bool {
-    match (&watch.service, &watch.file) {
-        (None, Some(file)) => {
+    match &watch.file {
+        Some(file) => {
             let Ok(mut file) = std::fs::File::open(file) else {
                 return false;
             };
@@ -50,10 +51,11 @@ pub fn read(watch: &WatchConfig, since: u64, until: u64, mut each: impl FnMut(u6
             });
             lines == 0 || timed > 0
         }
-        _ => {
+        None => {
+            let mut journal = Journal::default();
             let child = Command::new("journalctl")
-                .args(["-u", &watch.source(), "-o", "json", "--all", "-q"])
-                .args(["--no-pager", "--output-fields=MESSAGE"])
+                .args(watch.journal())
+                .args(["-o", "json", "--all", "-q", "--no-pager", JOURNAL_FIELDS])
                 .arg(format!("--since=@{since}"))
                 .arg(format!("--until=@{until}"))
                 .stdout(Stdio::piped())
@@ -62,7 +64,7 @@ pub fn read(watch: &WatchConfig, since: u64, until: u64, mut each: impl FnMut(u6
             let Ok(mut child) = child else { return false };
             if let Some(stdout) = child.stdout.take() {
                 each_line(stdout, |raw| {
-                    if let Some((at, line)) = journal_entry(raw) {
+                    if let Some((at, line)) = journal_entry(raw, &mut journal) {
                         each(at, &line);
                     }
                 });
@@ -83,44 +85,71 @@ fn each_line(input: impl Read, mut each: impl FnMut(&[u8])) {
     lines.finish(each);
 }
 
-fn journal_entry(raw: &[u8]) -> Option<(u64, String)> {
+fn journal_entry(raw: &[u8], journal: &mut Journal) -> Option<(u64, String)> {
     let entry: serde_json::Value = serde_json::from_slice(raw).ok()?;
     let micros: u64 = entry.get("__REALTIME_TIMESTAMP")?.as_str()?.parse().ok()?;
-    Some((micros / 1_000_000, crate::reader::message_of(&entry)?))
+    Some((micros / 1_000_000, journal.message(&entry)?))
 }
 
 /// When a line in a log file was written, for the formats the built-in
-/// filters read from files: nginx's "[31/Dec/2026:23:05:03 +0000]",
-/// Vaultwarden's "[2026-12-31 23:05:03.123]", which is in local time, and
-/// JSON.
+/// filters read from files. Times without a zone are local.
 fn line_time(line: &str) -> Option<u64> {
     if line.starts_with('{') {
         return json_time(&serde_json::from_str(line).ok()?);
     }
+    // Squid: seconds. Home Assistant: a date, a time and a zone.
+    let mut words = line.split(' ');
+    let (first, second) = (words.next()?, words.next().unwrap_or_default());
+    if let Some(secs) = first.parse::<f64>().ok().filter(|secs| *secs > 1e9) {
+        return Some(secs as u64);
+    }
+    if let Some(at) = written_time(&format!("{first} {second}")) {
+        return Some(at);
+    }
+    // logrus and Grafana: a named field.
+    let named = line.strip_prefix("time=\"").or_else(|| {
+        let (_, rest) = line.split_once(" t=")?;
+        line.starts_with("logger=").then_some(rest)
+    });
+    if let Some(at) = named.and_then(|t| t.split(['"', ' ']).next()?.parse::<Timestamp>().ok()) {
+        return at.as_second().try_into().ok();
+    }
+    // nginx: [31/Dec/2026:23:05:03 +0000]. Vaultwarden: [2026-12-31 23:05:03.123].
     let mut brackets = line.split('[').skip(1).filter_map(|s| s.split(']').next());
-    let when = brackets.find_map(|text| {
+    brackets.find_map(|text| {
         if let Ok(t) = Timestamp::strptime("%d/%b/%Y:%H:%M:%S %z", text) {
-            return Some(t.as_second());
+            return t.as_second().try_into().ok();
         }
-        let local = civil::DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", text).ok()?;
-        Some(
+        written_time(text)
+    })
+}
+
+/// "2026-12-31 23:05:03.123", with or without "+01:00".
+fn written_time(text: &str) -> Option<u64> {
+    let at = match Timestamp::strptime("%Y-%m-%d %H:%M:%S%.f%:z", text) {
+        Ok(at) => at,
+        Err(_) => {
+            let local = civil::DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", text).ok()?;
             local
                 .to_zoned_datetime(TimeZone::system())
                 .ok()?
                 .timestamp()
-                .as_second(),
-        )
-    })?;
-    when.try_into().ok()
+        }
+    };
+    at.as_second().try_into().ok()
 }
 
 /// The time in a JSON line, under the names programs commonly use for it.
 fn json_time(entry: &serde_json::Value) -> Option<u64> {
-    let names = ["ts", "time", "timestamp", "@timestamp", "StartUTC"];
+    let names = ["ts", "time", "timestamp", "@timestamp", "Timestamp", "t"];
     names.iter().find_map(|name| {
         let value = entry.get(name)?;
         if let Some(text) = value.as_str() {
-            return text.parse::<Timestamp>().ok()?.as_second().try_into().ok();
+            // Without a zone it is UTC: programs log JSON for other programs.
+            let at = text
+                .parse::<Timestamp>()
+                .or_else(|_| format!("{text}Z").parse());
+            return at.ok()?.as_second().try_into().ok();
         }
         // Seconds, or else milliseconds.
         let number = value.as_f64()?;

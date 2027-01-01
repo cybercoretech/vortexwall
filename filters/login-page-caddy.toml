@@ -1,0 +1,19 @@
+description = "PROGRAM: failed logins (Caddy's access log)"
+format = "json"
+ip = "request.client_ip"
+
+[[match]]
+msg = "handled request"
+status = 200
+request.method = "POST"
+request.uri = "<TEXT>PAGE<TEXT>"
+
+[[example]]
+line = '''{"level":"info","ts":1798773341.46,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"192.0.2.1","remote_port":"55952","client_ip":"203.0.113.9","proto":"HTTP/1.1","method":"POST","host":"example.com","uri":"PAGE","headers":{"Accept":["*/*"]}},"bytes_read":0,"user_id":"","duration":0.81,"size":0,"status":200,"resp_headers":{"Server":["Caddy"]}}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"level":"info","ts":1798773341.46,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"192.0.2.1","remote_port":"55952","client_ip":"203.0.113.9","proto":"HTTP/1.1","method":"POST","host":"example.com","uri":"PAGE","headers":{"Accept":["*/*"]}},"bytes_read":0,"user_id":"","duration":0.81,"size":0,"status":302,"resp_headers":{"Server":["Caddy"]}}'''
+
+[[example]]
+line = '''{"level":"info","ts":1798773341.46,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"192.0.2.1","remote_port":"55952","client_ip":"203.0.113.9","proto":"HTTP/1.1","method":"GET","host":"example.com","uri":"PAGE","headers":{"Accept":["*/*"]}},"bytes_read":0,"user_id":"","duration":0.81,"size":0,"status":200,"resp_headers":{"Server":["Caddy"]}}'''

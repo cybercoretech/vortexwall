@@ -2,7 +2,7 @@
 //! what the program says apart from what a visitor says, as long as the
 //! address is taken from a field only the program fills in.
 
-use super::{Example, Pattern};
+use super::{Example, Pattern, Text};
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -10,7 +10,8 @@ use std::net::{IpAddr, SocketAddr};
 
 #[derive(Clone)]
 pub struct Json {
-    ip: String,
+    /// The field with the address, unless every match has <IP> in one.
+    ip: Option<String>,
     matches: Vec<Fields>,
     ignore: Vec<Fields>,
 }
@@ -24,37 +25,93 @@ enum Want {
     Number(i64),
     Bool(bool),
     Text(Pattern),
+    /// Text with the address in it, and how the filter wrote it.
+    Address(Pattern, String),
     OneOf(Vec<Want>),
 }
 
 impl Json {
-    pub fn new(ip: &str, matches: &[toml::Value], ignore: &[toml::Value]) -> Result<Self, String> {
-        let name = ip.to_lowercase();
+    pub fn new(
+        ip: Option<&str>,
+        matches: &[toml::Value],
+        ignore: &[toml::Value],
+    ) -> Result<Self, String> {
+        let name = ip.unwrap_or_default().to_lowercase();
         if name.contains("header") || name.contains("forwarded") {
             return Err(format!(
-                "ip = \"{ip}\" is something a visitor can send, so they could get anyone banned. \
+                "ip = \"{name}\" is something a visitor can send, so they could get anyone banned. \
                  Use the field with the address the program itself settled on"
             ));
         }
         let compile = |all: &[toml::Value]| all.iter().map(fields).collect::<Result<_, _>>();
-        Ok(Self {
-            ip: ip.to_string(),
+        let json = Self {
+            ip: ip.map(str::to_string),
             matches: compile(matches)?,
             ignore: compile(ignore)?,
-        })
+        };
+        let wanted = usize::from(ip.is_none());
+        let addresses = |fields: &Fields| fields.iter().filter(|f| f.1.has_address()).count();
+        if json.matches.iter().any(|m| addresses(m) != wanted) {
+            return Err(
+                "format = \"json\" needs either ip =, the field with the address, \
+                        or <IP> in one field of every match"
+                    .to_string(),
+            );
+        }
+        if json.ignore.iter().any(|m| addresses(m) != 0) {
+            return Err("<IP> can't be used in ignore; <TEXT> does the same there".to_string());
+        }
+        Ok(json)
     }
 
     pub fn parse(&self, line: &str) -> Option<IpAddr> {
         let Strict(entry) = serde_json::from_str(line).ok()?;
-        let fits = |fields: &Fields| fits(&entry, fields);
-        if !self.matches.iter().any(fits) || self.ignore.iter().any(fits) {
+        if self.ignore.iter().any(|fields| fits(&entry, fields)) {
             return None;
         }
-        address(find(&entry, &self.ip)?.as_str()?)
+        let found = self.matches.iter().find(|fields| fits(&entry, fields))?;
+        match &self.ip {
+            Some(ip) => address(find(&entry, ip)?.as_str()?),
+            None => found.iter().find_map(|(path, want)| match want {
+                Want::Address(pattern, _) => pattern.address(find(&entry, path)?.as_str()?),
+                _ => None,
+            }),
+        }
+    }
+
+    /// Every match needs an example, and text with an address in it has to
+    /// stand the same forgeries as a whole line.
+    pub fn attack(&self, examples: &[Example]) -> Result<(), String> {
+        if let Some(n) = self.untested(examples) {
+            return Err(format!(
+                "no example with an ip fits match number {n}; add one"
+            ));
+        }
+        for (path, want) in self.matches.iter().flatten() {
+            let Want::Address(pattern, written) = want else {
+                continue;
+            };
+            let texts: Vec<Example> = examples
+                .iter()
+                .filter_map(|example| {
+                    let entry: Value = serde_json::from_str(&example.line).ok()?;
+                    Some(Example {
+                        line: find(&entry, path)?.as_str()?.to_string(),
+                        ip: example.ip,
+                    })
+                })
+                .collect();
+            let text = Text {
+                matches: vec![pattern.clone()],
+                ignore: Vec::new(),
+            };
+            text.attack(&[toml::Value::String(written.clone())], &texts)?;
+        }
+        Ok(())
     }
 
     /// The first `match` no example with an address fits, by its number.
-    pub fn untested(&self, examples: &[Example]) -> Option<usize> {
+    fn untested(&self, examples: &[Example]) -> Option<usize> {
         let entries: Vec<Value> = examples
             .iter()
             .filter(|e| e.ip.is_some())
@@ -121,15 +178,23 @@ impl Want {
             toml::Value::Boolean(b) => Ok(Want::Bool(*b)),
             toml::Value::String(text) => match Pattern::parse(text)? {
                 (pattern, 0) => Ok(Want::Text(pattern)),
-                _ => Err("<IP> can't be used here; name the field in ip = instead".to_string()),
+                (pattern, _) => Ok(Want::Address(pattern, text.clone())),
             },
             toml::Value::Array(any) if !any.is_empty() => {
-                any.iter().map(Want::new).collect::<Result<_, _>>().map(Want::OneOf)
+                let any: Vec<Want> = any.iter().map(Want::new).collect::<Result<_, _>>()?;
+                if any.iter().any(Want::has_address) {
+                    return Err("<IP> can't be used in a list".to_string());
+                }
+                Ok(Want::OneOf(any))
             }
             other => Err(format!(
                 "{other} can't be compared; use text, a whole number, true, false, or a list of those"
             )),
         }
+    }
+
+    fn has_address(&self) -> bool {
+        matches!(self, Want::Address(..))
     }
 
     /// For a field that is a list itself, one item is enough.
@@ -139,8 +204,10 @@ impl Want {
             (Want::OneOf(any), value) => any.iter().any(|want| want.holds(value)),
             (Want::Number(n), value) => value.as_i64() == Some(*n),
             (Want::Bool(b), value) => value.as_bool() == Some(*b),
-            (Want::Text(pattern), Value::String(text)) => pattern.fits(text),
-            (Want::Text(_), _) => false,
+            (Want::Text(pattern) | Want::Address(pattern, _), Value::String(text)) => {
+                pattern.fits(text)
+            }
+            (Want::Text(_) | Want::Address(..), _) => false,
         }
     }
 }

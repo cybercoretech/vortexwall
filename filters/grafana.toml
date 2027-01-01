@@ -1,0 +1,9 @@
+description = "Grafana: failed logins"
+match = ['logger=context userId=<NUM> orgId=<NUM> uname= t=<TOKEN> level=<TOKEN> msg="Request Completed" method=<TOKEN> path=<TOKEN> status=401 remote_addr=<IP> time_ms=<TEXT> errorMessageID=password-auth.failed <TEXT>']
+
+[[example]]
+line = '''logger=context userId=0 orgId=0 uname= t=2027-01-01T03:22:26.357148893Z level=info msg="Request Completed" method=POST path=/login status=401 remote_addr=203.0.113.9 time_ms=1 duration=1.46282ms size=94 referer="http://x/%20remote_addr=6.6.6.3%20%22q" handler=/login status_source=server errorReason=Unauthorized errorMessageID=password-auth.failed error="failed to authenticate identity: [identity.not-found] no user found: user not found"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''logger=context userId=0 orgId=0 uname= t=2027-01-01T03:22:26.357148893Z level=info msg="Request Completed" method=POST path=/api/org status=401 remote_addr=203.0.113.9 time_ms=1 duration=1.46282ms size=94 referer="http://x/%20remote_addr=6.6.6.3%20%22q" handler=/login status_source=server errorReason=Unauthorized errorMessageID=session.token.rotate error="failed to authenticate identity: [identity.not-found] no user found: user not found"'''

@@ -120,6 +120,7 @@ fn every_enabled_jail_is_carried_over_or_reported() {
     assert_eq!(
         watched(&cfg),
         vec![
+            ("/var/log/apache2/access.log".to_string(), "apache"),
             ("/nowhere/access.log".to_string(), "nginx"),
             ("postfix".to_string(), "postfix"),
             ("ssh".to_string(), "sshd"),
@@ -127,7 +128,7 @@ fn every_enabled_jail_is_carried_over_or_reported() {
         ]
     );
     let skipped: Vec<&str> = import.skipped.iter().map(|(j, _)| j.as_str()).collect();
-    assert_eq!(skipped, vec!["apache-auth", "recidive"]);
+    assert_eq!(skipped, vec!["recidive"]);
     let check = import.check.join("\n");
     let postfix = cfg.watch.iter().find(|w| w.filter == "postfix").unwrap();
     assert_eq!((postfix.threshold, postfix.window_secs), (Some(2), None));
@@ -135,6 +136,42 @@ fn every_enabled_jail_is_carried_over_or_reported() {
     assert_eq!(own, 1, "only where it differs");
     assert!(check.contains("/nowhere/access.log"), "{check}");
     assert!(!check.contains("only failed mail"), "{check}");
+}
+
+#[test]
+fn jails_people_write_for_popular_apps_are_recognised() {
+    let mut local = String::new();
+    for (jail, file) in [
+        ("authelia", "authelia.log"),
+        ("gitea", "gitea.log"),
+        ("grafana", "grafana.log"),
+        ("hass", "home-assistant.log"),
+        ("jellyfin", "log_20270101.log"),
+        ("nextcloud", "nextcloud.log"),
+        ("squid", "access.log"),
+    ] {
+        local += &format!("[{jail}]\nenabled = true\nlogpath = /srv/{file}\n");
+    }
+    let etc = Etc::new("apps", &[("jail.conf", DEFAULTS), ("jail.local", &local)]);
+    let (cfg, import) = etc.import();
+    assert_eq!(
+        watched(&cfg),
+        vec![
+            ("/srv/authelia.log".to_string(), "authelia"),
+            ("/srv/grafana.log".to_string(), "grafana"),
+            ("/srv/home-assistant.log".to_string(), "home-assistant"),
+            ("/srv/nextcloud.log".to_string(), "nextcloud"),
+            ("/srv/access.log".to_string(), "squid"),
+        ]
+    );
+    // These need another log than fail2ban read.
+    let skipped: Vec<&str> = import.skipped.iter().map(|(j, _)| j.as_str()).collect();
+    assert_eq!(skipped, vec!["gitea", "jellyfin"]);
+    for (jail, why) in &import.skipped {
+        assert!(why.contains("docs/apps.md"), "{jail}: {why}");
+    }
+    let check = import.check.join("\n");
+    assert!(check.contains("grafana: read"), "{check}");
 }
 
 #[test]

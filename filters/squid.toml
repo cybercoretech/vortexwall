@@ -1,0 +1,15 @@
+# The proxy's access log, in Squid's own format.
+description = "Squid: failed proxy logins (access.log)"
+match = ['<TOKEN><SPACE><NUM> <IP> TCP_DENIED/407 <NUM> <TEXT>']
+# A browser's first request carries no username.
+ignore = ['<TOKEN><SPACE><NUM> <IP> TCP_DENIED/407 <NUM> <TOKEN> <TEXT> - HIER_NONE/- <TEXT>']
+
+[[example]]
+line = '''1798774427.841      0 203.0.113.9 TCP_DENIED/407 3489 CONNECT example.com:443 bob HIER_NONE/- text/html'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''1798774427.756      0 203.0.113.9 TCP_DENIED/407 3483 GET http://127.0.0.1:1/ - HIER_NONE/- text/html'''
+
+[[example]]
+line = '''1798774427.816     47 203.0.113.9 TCP_MISS/503 3425 GET http://127.0.0.1:1/ bob HIER_DIRECT/127.0.0.1 text/html'''

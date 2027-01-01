@@ -205,19 +205,20 @@ pub async fn follow(index: usize, watch: WatchConfig, tx: mpsc::Sender<Line>, qu
         if !quiet {
             eprintln!("[watch] following {source}");
         }
-        let mut command = match (&watch.service, &watch.file) {
-            (None, Some(file)) => {
+        let mut journal = Journal::default();
+        let mut command = match &watch.file {
+            Some(file) => {
                 // -F keeps going when the log is rotated.
                 let mut c = Command::new("tail");
                 c.args(["-n", "0", "-F", "--"]).arg(file);
                 c
             }
-            _ => {
+            None => {
                 // JSON, because plain output prints a line break inside an
                 // entry as if a new entry started there.
                 let mut c = Command::new("journalctl");
-                c.args(["-f", "-u", &source, "-o", "json", "--all"]);
-                c.arg("--output-fields=MESSAGE").arg("--since");
+                c.args(["-f", "-o", "json", "--all", JOURNAL_FIELDS]);
+                c.args(watch.journal()).arg("--since");
                 c.arg(format!("@{since}"));
                 c
             }
@@ -236,10 +237,11 @@ pub async fn follow(index: usize, watch: WatchConfig, tx: mpsc::Sender<Line>, qu
                 if let Some(stdout) = child.stdout.take() {
                     let mut lines = LineReader::new(stdout, MAX_LINE);
                     while let Some(raw) = lines.next().await {
-                        let line = if watch.service.is_some() {
-                            journal_message(&raw)
-                        } else {
-                            Some(String::from_utf8_lossy(&raw).into_owned())
+                        let line = match &watch.file {
+                            Some(_) => Some(String::from_utf8_lossy(&raw).into_owned()),
+                            None => serde_json::from_slice(&raw)
+                                .ok()
+                                .and_then(|entry| journal.message(&entry)),
                         };
                         if let Some(line) = line {
                             let _ = tx.send((index, line)).await;
@@ -258,12 +260,45 @@ pub async fn follow(index: usize, watch: WatchConfig, tx: mpsc::Sender<Line>, qu
     }
 }
 
-/// The message in one `journalctl -o json` entry, always as a single line.
-fn journal_message(entry: &[u8]) -> Option<String> {
-    message_of(&serde_json::from_slice(entry).ok()?)
+/// What `Journal` needs from journalctl.
+pub const JOURNAL_FIELDS: &str =
+    "--output-fields=MESSAGE,PRIORITY,CONTAINER_PARTIAL_MESSAGE,CONTAINER_PARTIAL_ID";
+
+/// Reads messages from `journalctl -o json` entries.
+///
+/// A long line from a container arrives in pieces, and someone who can make
+/// it long decides where it is cut. A piece could then look like a whole line
+/// it isn't, so all of them are skipped.
+#[derive(Default)]
+pub struct Journal {
+    /// Priorities with a line under way: output and errors have their own.
+    cut: Vec<serde_json::Value>,
 }
 
-pub fn message_of(entry: &serde_json::Value) -> Option<String> {
+impl Journal {
+    pub fn message(&mut self, entry: &serde_json::Value) -> Option<String> {
+        let output = entry.get("PRIORITY").unwrap_or(&serde_json::Value::Null);
+        let under_way = self.cut.iter().position(|p| p == output);
+        if entry.get("CONTAINER_PARTIAL_MESSAGE").is_some() {
+            if under_way.is_none() {
+                self.cut.push(output.clone());
+            }
+            return None;
+        }
+        // Podman doesn't mark the last piece.
+        if let Some(index) = under_way {
+            self.cut.remove(index);
+            return None;
+        }
+        if entry.get("CONTAINER_PARTIAL_ID").is_some() {
+            return None;
+        }
+        message_of(entry)
+    }
+}
+
+/// The message in one entry, always as a single line.
+fn message_of(entry: &serde_json::Value) -> Option<String> {
     let message = match entry.get("MESSAGE")? {
         serde_json::Value::String(text) => text.clone(),
         // Anything that isn't clean UTF-8 arrives as a list of bytes.
@@ -276,6 +311,8 @@ pub fn message_of(entry: &serde_json::Value) -> Option<String> {
         }
         _ => return None,
     };
+    // Podman keeps the line break at the end.
+    let message = message.strip_suffix('\n').unwrap_or(&message);
     Some(message.replace(['\n', '\r'], "?"))
 }
 
@@ -318,8 +355,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pieces_of_a_cut_up_line_are_skipped() {
+        let mut journal = Journal::default();
+        let mut read = |priority: u8, text: &str, extra: &str| {
+            let json = format!(r#"{{"PRIORITY":"{priority}","MESSAGE":"{text}"{extra}}}"#);
+            journal.message(&serde_json::from_str(&json).unwrap())
+        };
+        let cut = r#","CONTAINER_PARTIAL_MESSAGE":"true""#;
+        assert_eq!(read(6, "whole\\n", "").as_deref(), Some("whole"));
+        assert_eq!(read(6, "start", cut), None);
+        // The other output of the container goes on in between.
+        assert_eq!(read(3, "error", "").as_deref(), Some("error"));
+        assert_eq!(read(6, "middle", cut), None);
+        assert_eq!(read(6, "fail from 6.6.6.6", ""), None, "the last piece");
+        assert_eq!(read(6, "next", "").as_deref(), Some("next"));
+        assert_eq!(read(6, "x", r#","CONTAINER_PARTIAL_ID":"1""#), None);
+    }
+
+    #[test]
     fn a_journal_entry_stays_one_line() {
-        let read = |json: &str| journal_message(json.as_bytes());
+        let read = |json: &str| {
+            let entry = serde_json::from_str(json).ok()?;
+            Journal::default().message(&entry)
+        };
+        assert_eq!(read(r#"{"MESSAGE":"a\n\n"}"#).as_deref(), Some("a?"));
         assert_eq!(read(r#"{"MESSAGE":"hi"}"#).as_deref(), Some("hi"));
         // A line break in a username must not start a new log line.
         assert_eq!(read(r#"{"MESSAGE":"a\nb"}"#).as_deref(), Some("a?b"));

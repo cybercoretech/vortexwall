@@ -1,0 +1,18 @@
+description = "PROGRAM: failed logins (Traefik's access log)"
+format = "json"
+ip = "ClientHost"
+
+[[match]]
+DownstreamStatus = 200
+RequestMethod = "POST"
+RequestPath = "<TEXT>PAGE<TEXT>"
+
+[[example]]
+line = '''{"ClientAddr":"203.0.113.9:43698","ClientHost":"203.0.113.9","ClientUsername":"-","DownstreamStatus":200,"OriginStatus":200,"RequestHost":"example.com","RequestMethod":"POST","RequestPath":"PAGE","RequestProtocol":"HTTP/1.1","StartUTC":"2027-01-01T03:16:13.781187097Z","level":"info","msg":"","time":"2027-01-01T03:16:13Z"}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"ClientAddr":"203.0.113.9:43698","ClientHost":"203.0.113.9","ClientUsername":"-","DownstreamStatus":302,"OriginStatus":302,"RequestHost":"example.com","RequestMethod":"POST","RequestPath":"PAGE","RequestProtocol":"HTTP/1.1","StartUTC":"2027-01-01T03:16:13.781187097Z","level":"info","msg":"","time":"2027-01-01T03:16:13Z"}'''
+
+[[example]]
+line = '''{"ClientAddr":"203.0.113.9:43698","ClientHost":"203.0.113.9","ClientUsername":"-","DownstreamStatus":200,"OriginStatus":200,"RequestHost":"example.com","RequestMethod":"GET","RequestPath":"PAGE","RequestProtocol":"HTTP/1.1","StartUTC":"2027-01-01T03:16:13.781187097Z","level":"info","msg":"","time":"2027-01-01T03:16:13Z"}'''

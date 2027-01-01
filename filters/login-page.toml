@@ -1,0 +1,22 @@
+# Templates for programs whose login page answers 200 when a login failed and
+# redirects when it worked. PROGRAM and PAGE are filled in by src/filter.rs.
+description = "PROGRAM: failed logins (access log)"
+match = [
+  '<IP> - <TEXT> [<TOKEN> <TOKEN>] "POST <TEXT>PAGE<TEXT>" 200 <TEXT>',
+  # Apache's vhost_combined format.
+  '<TOKEN> <IP> - <TEXT> [<TOKEN> <TOKEN>] "POST <TEXT>PAGE<TEXT>" 200 <TEXT>',
+]
+
+[[example]]
+line = '''203.0.113.9 - - [01/Jan/2027:03:22:26 +0000] "POST PAGE HTTP/1.1" 200 14033 "" "u" 200 \x"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''example.com:443 203.0.113.9 - - [01/Jan/2027:03:22:26 +0000] "POST PAGE?x=1 HTTP/1.1" 200 14033 "-" "-"'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''203.0.113.9 - - [01/Jan/2027:03:22:25 +0000] "POST PAGE HTTP/1.1" 303 0 "" "curl/8.24.0"'''
+
+[[example]]
+line = '''203.0.113.9 - - [01/Jan/2027:03:22:25 +0000] "GET PAGE HTTP/1.1" 200 9000 "" "curl/8.24.0"'''
