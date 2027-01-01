@@ -168,6 +168,15 @@ table { width: 100%; border-collapse: collapse; font-size: 17px; }
 th { padding: 0 20px 10px 0; color: var(--soft); font-weight: 500; text-align: left; }
 td { padding: 13px 20px 13px 0; border-top: 1px solid var(--line); vertical-align: top; }
 td:first-child { color: var(--white); font-weight: 600; white-space: nowrap; }
+.versus { position: relative; overflow-x: auto; scrollbar-width: thin; }
+.versus table { min-width: 820px; font-size: 16px; line-height: 1.4; }
+.versus th, .versus td { width: 16%; padding: 12px 14px; text-align: left; vertical-align: top; white-space: normal; }
+.versus thead th { color: var(--white); font-size: 17px; font-weight: 600; }
+.versus tbody th { border-top: 1px solid var(--line); color: var(--ink); font-weight: 500; }
+.versus tr > :first-child { position: sticky; left: 0; width: 20%; padding-left: 0; background: var(--slab); }
+.versus tr > :nth-child(2) { background: color-mix(in srgb, var(--pink) 10%, var(--slab)); color: var(--white); font-weight: 600; }
+.versus thead a { display: inline-block; min-height: 28px; line-height: 28px; }
+.rules.next { margin-top: 40px; }
 .rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 56px; }
 .rules > div { padding: 20px 0; border-top: 1px solid var(--line); }
 .rules p { margin-top: 6px; }
@@ -185,6 +194,11 @@ td:first-child { color: var(--white); font-weight: 600; white-space: nowrap; }
 .footer div > span { margin-right: auto; }
 .footer a { display: inline-flex; align-items: center; min-height: 24px; color: var(--ink); }
 
+@media (max-width: 1120px) { .nav { gap: 15px; } .bar-in { gap: 16px; } }
+@media (max-width: 700px) {
+  .versus table { min-width: 700px; }
+  .versus tr > :first-child { width: 118px; }
+}
 @media (max-width: 1000px) {
   .burger { display: block; }
   .bar-in { gap: 12px; }

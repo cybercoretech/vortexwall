@@ -90,7 +90,7 @@
       <text x="34" y="98" fill="#FF2E88" font-family="Space Mono" font-size="20">[BANNED]</text>
       <text x="164" y="98" fill="#F5F7FF" font-family="Space Mono" font-size="20">203.0.113.44 for 1h (threshold 5 reached)</text>
       <text x="34" y="130" fill="#FF2E88" font-family="Space Mono" font-size="20">[BANNED]</text>
-      <text x="164" y="130" fill="#F5F7FF" font-family="Space Mono" font-size="20">198.51.100.9 for 1h (threshold 5 reached)</text>
+      <text x="164" y="130" fill="#F5F7FF" font-family="Space Mono" font-size="20">198.51.100.9 for 4h (threshold 5 reached)</text>
       <text x="34" y="170" fill="#454555" font-family="Space Mono" font-size="16">nftables prerouting · priority -300 · dropped pre-conntrack</text>
     </g>
 
