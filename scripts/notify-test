@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Runs the notifier against stand-ins for every kind of channel and checks
+what each one receives. Nothing leaves this machine.
+
+  cargo build && scripts/notify-test target/debug/vortexwall
+"""
+import http.server, json, os, pathlib, socketserver, subprocess, sys, tempfile, threading, time
+
+binary = os.path.abspath(sys.argv[1])
+web, mail, broken = [], [], [0]
+
+
+class Web(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        # The first try at this channel fails; only this one may be retried.
+        fails = self.path == "/flaky" and not broken[0]
+        if self.path == "/flaky":
+            broken[0] += 1
+        else:
+            web.append((self.path, dict(self.headers), json.loads(body)))
+        if self.path == "/moved":
+            self.send_response(302)
+            self.send_header("Location", "/stolen")
+        else:
+            self.send_response(500 if fails else 200)
+        self.end_headers()
+
+    do_GET = do_POST
+
+    def log_message(self, *_):
+        pass
+
+
+class Mail(socketserver.StreamRequestHandler):
+    def handle(self):
+        say = lambda text: self.wfile.write(text.encode() + b"\r\n")
+        say("220 test")
+        while line := self.rfile.readline().decode().strip():
+            mail.append(line)
+            if line == "DATA":
+                say("354 go")
+                while (part := self.rfile.readline().decode().rstrip("\r\n")) != ".":
+                    mail.append(part)
+                say("250 ok")
+            elif line == "QUIT":
+                return say("221 bye")
+            else:
+                say("250 ok")
+
+
+def serve(server):
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server.server_address[1]
+
+
+def check(what, ok):
+    if not ok:
+        sys.exit(f"FAIL: {what}\nweb: {json.dumps(web, indent=1)}\nmail: {mail}\nlog: {log.read_text()}")
+    print("ok:", what)
+
+
+work = tempfile.TemporaryDirectory()
+root = pathlib.Path(work.name)
+log = root / "log"
+log.write_text("")
+(root / "events").mkdir()
+http_port = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), Web))
+mail_port = serve(socketserver.ThreadingTCPServer(("127.0.0.1", 0), Mail))
+site = f"http://127.0.0.1:{http_port}"
+settings = root / "notify.toml"
+settings.write_text(f'''
+name = "web1"
+wait_secs = 1
+[[send]]
+type = "ntfy"
+url = "{site}"
+topic = "bans"
+token = 'tk"quoted\\'
+[[send]]
+type = "discord"
+url = "{site}/discord"
+[[send]]
+type = "slack"
+url = "{site}/slack"
+[[send]]
+type = "telegram"
+url = "{site}"
+token = "1:abc"
+chat = "42"
+[[send]]
+type = "gotify"
+url = "{site}/gotify/"
+token = "app"
+[[send]]
+type = "webhook"
+url = "{site}/hook"
+token = "secret"
+[[send]]
+type = "webhook"
+url = "{site}/flaky"
+[[send]]
+type = "webhook"
+url = "{site}/moved"
+[[send]]
+type = "email"
+url = "smtp://127.0.0.1:{mail_port}"
+from = "guard@example.org"
+to = ["admin@example.org", "second@example.org"]
+''')
+settings.chmod(0o600)
+env = {**os.environ, "CREDENTIALS_DIRECTORY": str(root), "RUNTIME_DIRECTORY": str(root / "events")}
+
+
+def event(net, **more):
+    line = {"at": int(time.time()), "net": net, "secs": 3600, "source": "sshd", "times": 1, **more}
+    with open(root / "events/bans.jsonl", "a") as f:
+        f.write(json.dumps(line) + "\n")
+
+
+event("192.0.2.77", at=int(time.time()) - 90000)  # from yesterday: too old to send
+event("198.51.100.7")
+with open(log, "w") as out:
+    daemon = subprocess.Popen([binary, "--notify"], env=env, stdout=out, stderr=out)
+try:
+    time.sleep(0.3)
+    event("2001:db8:1:2::/64", secs=14400, source="nginx", times=2)
+    end = time.time() + 15
+    while time.time() < end and (broken[0] < 2 or len(web) < 7 or "QUIT" not in mail):
+        time.sleep(0.1)
+    time.sleep(0.3)
+    got = {path: (headers, body) for path, headers, body in web}
+    text = "198.51.100.7 for 1h (sshd)\n2001:db8:1:2::/64 for 4h (nginx), ban number 2"
+    title = "VortexWall banned 2 addresses on web1"
+    headers, body = got.get("/", ({}, {}))
+    check("ntfy", (body.get("topic"), body.get("title"), body.get("message")) == ("bans", title, text))
+    check("a token with odd characters arrives whole", headers["Authorization"] == 'Bearer tk"quoted\\')
+    check("discord", got["/discord"][1] == {"content": f"{title}\n{text}", "allowed_mentions": {"parse": []}})
+    check("slack", got["/slack"][1] == {"text": f"{title}\n{text}"})
+    check("telegram", got["/bot1:abc/sendMessage"][1] == {"chat_id": "42", "text": f"{title}\n{text}"})
+    check("gotify", got["/gotify/message"][1] == {"title": title, "message": text} and got["/gotify/message"][0]["X-Gotify-Key"] == "app")
+    headers, body = got["/hook"]
+    check("webhook", headers["Authorization"] == "Bearer secret" and [b["net"] for b in body["bans"]] == ["198.51.100.7", "2001:db8:1:2::/64"])
+    check("each channel got one message, the failed one a second try", len(web) == 7 and broken[0] == 2)
+    check("a redirect is not followed", "/stolen" not in got)
+    check("email", f"Subject: {title}" in mail and "RCPT TO:<second@example.org>" in mail and "198.51.100.7 for 1h (sshd)" in mail)
+    check("nothing is left behind", not list((root / "events").iterdir()))
+    check("no secret in the log", not any(s in log.read_text() for s in ("1:abc", "secret", "quoted")))
+finally:
+    daemon.terminate()
+    daemon.wait()
+
+web.clear()
+run = lambda *args: subprocess.run([binary, *args], env=env, capture_output=True, text=True)
+done = run("--test-notify")
+check("--test-notify tries every channel and reports the redirect", done.returncode == 1 and "1 of 9 didn't work" in done.stderr and len(web) == 7 and "test" in web[0][2]["message"])
+settings.chmod(0o644)
+done = run("--test-notify")
+check("settings others can read are refused", done.returncode == 1 and "chmod 600" in done.stderr)
+settings.chmod(0o600)
+settings.write_text('[[send]]\ntype = "email"\nurl = "smtp://mail.example.org"\nfrom = "a@b.c\\nBcc: x@y.z"\nto = ["a@b.c"]\n')
+done = run("--test-notify")
+check("a line break in a setting is refused", done.returncode == 1 and "line break" in done.stderr)
+print("all notification tests passed")

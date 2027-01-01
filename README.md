@@ -73,7 +73,7 @@ Something wrong or out of date? [Open an issue](https://github.com/cybercoretech
 | **Shared blocklists** | Optional, download only | Can report bans to others | Planned | Yes, and shares the attacks you see unless you opt out | Not built in |
 | **Log formats included** | 5 | About 100 | 88 | Large online hub | SSH, mail, FTP, web and more |
 | **Active bans after a reboot** | Restored (from 0.5) | Restored | Restored | Restored | Only permanent ones |
-| **Ban notifications** | No | Email and many more | Webhook | Slack, email and more | No |
+| **Ban notifications** | Email, ntfy, Discord, Slack, Telegram, Gotify, webhook (from 0.5) | Email and many more | Webhook | Slack, email and more | No |
 | **Runs on** | Linux with nftables and systemd | Linux, BSD, macOS | Linux with systemd | Linux, FreeBSD, Windows, Kubernetes | Linux, BSD, macOS |
 | **In distribution packages** | Not yet | Yes | Planned | Yes | Yes |
 
@@ -230,6 +230,27 @@ and anyone who logged in over SSH in the last 30 days always win over a list,
 private ranges on a list are ignored, and a list that hasn't been refreshed for
 7 days is no longer used. Needs `curl`.
 
+## 🔔 Ban notifications
+
+ntfy, email, Discord, Slack, Telegram, Gotify, or any webhook. Off until you
+set it up:
+
+```bash
+sudo install -m 600 notify.example.toml /etc/vortexwall/notify.toml
+sudo nano /etc/vortexwall/notify.toml      # keep the ones you want
+sudo vortexwall --test-notify
+sudo systemctl enable --now vortexwall-notify.service
+```
+
+Bans within 30 seconds of each other arrive as one message. A message names
+your machine, the addresses, how long they are banned and which log caught
+them, never the log lines. If a place can't be reached, VortexWall tries for
+about 3 minutes and then drops that message; `--bans` always has the full list.
+
+The part that controls your firewall still has no internet access: a separate
+service sends the messages, and it can't touch the firewall or read your logs.
+Use `https://` unless the server is on your own network. Needs `curl`.
+
 ## 🖥 Terminal interface
 
 ```bash
@@ -285,6 +306,7 @@ vortexwall                        # real enforcement — needs CAP_NET_ADMIN (or
 | `--why <ip>` | Show the log lines behind an address's latest ban (needs root) |
 | `--check` | Check the config and every filter in it, and exit |
 | `--update-blocklists` | Download the chosen blocklists and exit (the timer does this) |
+| `--test-notify` | Send a test message to every place in `notify.toml` (needs root) |
 | `--teardown` | **Remove the entire table** — every rule, every ban, gone |
 | `--admin --start/--stop/--restart/--status` | Wraps `systemctl` for whichever mode is in use, dry-run or enforcing |
 
@@ -343,9 +365,9 @@ Wi-Fi). Manual use doesn't need it.
 This removes the service and everything it put in the firewall:
 
 ```bash
-sudo systemctl disable --now vortexwall vortexwall-enforce vortexwall-blocklists.timer
+sudo systemctl disable --now vortexwall vortexwall-enforce vortexwall-notify vortexwall-blocklists.timer
 sudo vortexwall --teardown          # removes every rule + ban immediately
-sudo rm /etc/systemd/system/vortexwall.service /etc/systemd/system/vortexwall-enforce.service /etc/systemd/system/vortexwall-blocklists.service /etc/systemd/system/vortexwall-blocklists.timer /usr/local/sbin/vortexwall-toggle
+sudo rm /etc/systemd/system/vortexwall.service /etc/systemd/system/vortexwall-enforce.service /etc/systemd/system/vortexwall-notify.service /etc/systemd/system/vortexwall-blocklists.service /etc/systemd/system/vortexwall-blocklists.timer /usr/local/sbin/vortexwall-toggle
 sudo systemctl daemon-reload
 ```
 
@@ -365,7 +387,7 @@ either way — it's all in the one table `--teardown` deletes.
 - [x] Terminal interface, replay, pause
 - [x] Persistent ban history across restarts (in-progress failure counts are still forgotten)
 - [x] Restore active bans after a reboot
-- [ ] Ban notifications
+- [x] Ban notifications
 
 ## 📄 License
 

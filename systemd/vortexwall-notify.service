@@ -1,0 +1,47 @@
+[Unit]
+Description=VortexWall — send messages about new bans
+Documentation=https://github.com/cybercoretech/vortexwall
+Wants=network-online.target
+After=network-online.target
+
+# This service can reach the internet but has no power over the firewall and
+# can't read logs or the ban history. All it gets is the list of new bans.
+[Service]
+Type=simple
+DynamicUser=yes
+User=vortexwall
+# Where the daemon leaves new bans: /run/vortexwall-events.
+RuntimeDirectory=vortexwall-events
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+# The settings hold passwords. Keep the file root-only; systemd hands this
+# service a private copy.
+LoadCredential=notify.toml:/etc/vortexwall/notify.toml
+ExecStart=/usr/local/bin/vortexwall --notify
+Restart=on-failure
+RestartSec=30
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryDenyWriteExecute=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictNamespaces=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+SystemCallArchitectures=native
+# It shares its user with the daemon, so don't let it stop the daemon.
+SystemCallFilter=~kill tkill pidfd_send_signal ptrace
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -42,6 +42,11 @@ doesn't — read this before ever turning off `--dry-run`.
   or has logged in recently. Commands run as root leave their notes for the
   service as new files only, so the service's own user can't trick them into
   writing anywhere else.
+- **Notifications.** The daemon can't reach the internet. A separate service
+  sends messages, and it can't touch the firewall, the logs or the ban
+  history. Messages never contain log text. `notify.toml` is refused if others
+  can read it, and its passwords never appear in the log or in the list of
+  running programs.
 - **Floods.** The number of tracked addresses and of new bans per minute
   are both capped.
 - **The ban history is private.** `/var/lib/vortexwall/state.json` holds log
