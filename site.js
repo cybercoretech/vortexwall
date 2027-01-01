@@ -1,4 +1,6 @@
 // VortexWall site: paints the wall, runs the threshold demo, small controls.
+import SCREENS from './screens.js';
+
 const root = document.documentElement;
 const wall = document.querySelector('.wall');
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
@@ -93,6 +95,38 @@ function knock() {
   if (hit.count >= 5) el.classList.add('banned');
   else setTimeout(() => el.classList.remove('on'), 260);
 }
+
+/* ---------- terminal screens (before the first layout, so heights are final) ---------- */
+const tabs = [...document.querySelectorAll('.tabs [role="tab"]')];
+const tui = document.getElementById('tui'), screen = document.getElementById('tui-screen');
+const small = matchMedia('(max-width: 940px)');
+let shown = 'live';
+function showScreen(name = shown) {
+  shown = name;
+  tabs.forEach(t => {
+    const on = t.id === `tab-${name}`;
+    t.setAttribute('aria-selected', on);
+    t.tabIndex = on ? 0 : -1;
+  });
+  tui.setAttribute('aria-labelledby', `tab-${name}`);
+  tui.setAttribute('aria-describedby', `says-${name}`);
+  document.querySelectorAll('.says p').forEach(p => p.classList.toggle('on', p.id === `says-${name}`));
+  screen.classList.toggle('narrow', small.matches);
+  screen.replaceChildren(...SCREENS[small.matches ? 60 : 100][name].map(([className, textContent]) =>
+    Object.assign(document.createElement('i'), { className, textContent })));
+}
+tabs.forEach((tab, i) => {
+  tab.addEventListener('click', () => showScreen(tab.id.slice(4)));
+  tab.addEventListener('keydown', e => {
+    const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    const next = tabs[(to + tabs.length) % tabs.length];
+    next.focus(); next.click();
+  });
+});
+small.addEventListener('change', () => showScreen());
+showScreen();
 
 let timer, lastWidth = innerWidth;
 function relayout() {

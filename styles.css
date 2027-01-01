@@ -144,6 +144,25 @@ main { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: cent
 .path span { grid-column: 1 / -1; font-size: 16px; line-height: 1.45; }
 .path .hot { border-color: var(--pink); background: color-mix(in srgb, var(--pink) 14%, var(--panel)); }
 
+/* ---------- terminal screens ---------- */
+@font-face { font-family: 'JetBrains Mono Screens'; src: url(assets/jetbrains-mono-regular.woff2) format('woff2'); font-display: swap; }
+@font-face { font-family: 'JetBrains Mono Screens'; font-weight: 700; src: url(assets/jetbrains-mono-bold.woff2) format('woff2'); font-display: swap; }
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.tabs .btn { min-height: 42px; padding: 8px 18px; }
+.tabs [aria-selected="true"] { border-color: var(--pink); background: color-mix(in srgb, var(--pink) 86%, var(--white)); color: var(--bg); }
+.says { display: grid; margin: 16px 0; }
+.says p { grid-area: 1 / 1; visibility: hidden; }
+.says .on { visibility: visible; }
+.tui { container-type: inline-size; overflow-x: auto; border: 1px solid var(--line); background: var(--bg); scrollbar-width: thin; }
+.tui pre { --cols: 100; width: max-content; margin-inline: auto; padding: 16px; overflow: visible; font: 400 clamp(11px, calc((100cqi - 33px) / var(--cols) / .6), 15px)/1.3 'JetBrains Mono Screens', ui-monospace, monospace; }
+.tui .narrow { --cols: 60; }
+.tui i { font-style: normal; }
+.tui .b { font-weight: 700; } .tui .w { color: var(--white); } .tui .m { color: var(--soft); } .tui .k { color: var(--bg); }
+.tui .f { color: color-mix(in srgb, var(--line) 70%, var(--muted)); }
+.tui .p { color: color-mix(in srgb, var(--pink) 80%, var(--white)); } .tui .c { color: color-mix(in srgb, var(--cyan) 86%, var(--white)); } .tui .o { color: color-mix(in srgb, var(--orange) 86%, var(--white)); }
+.tui .S { background: color-mix(in srgb, var(--cyan) 30%, var(--bg)); } .tui .C { background: var(--cyan); } .tui .P { background: color-mix(in srgb, var(--pink) 80%, var(--white)); } .tui .O { background: var(--orange); }
+kbd { padding: 1px 7px; border: 1px solid var(--line); background: var(--panel); color: var(--white); font: .84em var(--mono); }
+
 /* ---------- tables and lists ---------- */
 table { width: 100%; border-collapse: collapse; font-size: 17px; }
 th { padding: 0 20px 10px 0; color: var(--soft); font-weight: 500; text-align: left; }

@@ -52,6 +52,7 @@
     <nav class="nav" id="nav" aria-label="Primary">
       <a href="#threshold">How it works</a>
       <a href="#services">Services</a>
+      <a href="#terminal">Terminal</a>
       <a href="#safety">Safety</a>
       <a href="#install">Install</a>
       <a data-cybercore-master-docs href="https://cybercoretech.github.io/cybercore/docs.html">MASTER DOCS ↗</a>
@@ -174,9 +175,45 @@
       </div>
     </section>
 
+    <section class="slab course" id="terminal" aria-labelledby="terminal-h">
+      <div class="head">
+        <p class="kicker">// 04 · the terminal</p>
+        <h2 id="terminal-h">See who's at the wall</h2>
+        <p>New in 0.4: watch, unban, test settings and pause from one screen. These are real captures of the program, with made-up attackers.</p>
+      </div>
+      <div class="tabs" role="tablist" aria-label="Terminal screens">
+        <button class="btn" type="button" role="tab" id="tab-live" aria-controls="tui" aria-selected="true">Live</button>
+        <button class="btn" type="button" role="tab" id="tab-bans" aria-controls="tui" aria-selected="false" tabindex="-1">Bans</button>
+        <button class="btn" type="button" role="tab" id="tab-replay" aria-controls="tui" aria-selected="false" tabindex="-1">Replay</button>
+        <button class="btn" type="button" role="tab" id="tab-health" aria-controls="tui" aria-selected="false" tabindex="-1">Health</button>
+        <button class="btn" type="button" role="tab" id="tab-pause" aria-controls="tui" aria-selected="false" tabindex="-1">Pause</button>
+      </div>
+      <div class="says" id="tui-says">
+        <p id="says-live" class="on">Who is failing to log in right now, and how close each address is to a ban.</p>
+        <p id="says-bans">Every ban, the time it has left and the log lines behind it. Press <kbd>u</kbd> to lift one.</p>
+        <p id="says-replay">Try other settings on your own past logs. It estimates who they would ban, and warns if one is an address you log in from. Nothing changes.</p>
+        <p id="says-health">Whether the service, settings, firewall table and blocklists are in order.</p>
+        <p id="says-pause">Locked someone out? Let everyone past VortexWall for a while. It ends by itself, and bans with time left apply again.</p>
+      </div>
+      <div class="tui" id="tui" role="tabpanel" tabindex="0" aria-labelledby="tab-live" aria-describedby="says-live"><pre id="tui-screen" aria-hidden="true"></pre></div>
+      <div class="cols next">
+        <div class="stack">
+          <h3>Open it</h3>
+          <p>Without <code>sudo</code> you still get Live, Replay and part of Health, if your user may read the logs.</p>
+          <div class="cmd"><pre class="one">sudo vortexwall --tui</pre></div>
+        </div>
+        <div class="stack">
+          <h3>Pause without it</h3>
+          <p>This pauses for 15 minutes. <code>ufw</code> and your other rules still apply. The second command ends it sooner.</p>
+          <div class="cmd"><pre class="one">sudo vortexwall --pause 15</pre></div>
+          <div class="cmd"><pre class="one">sudo vortexwall --resume</pre></div>
+        </div>
+      </div>
+    </section>
+
     <section class="slab course" id="safety" aria-labelledby="safety-h">
       <div class="head">
-        <p class="kicker">// 04 · safety</p>
+        <p class="kicker">// 05 · safety</p>
         <h2 id="safety-h">Built so you don't wall yourself out</h2>
         <p>The worst thing a tool like this can do is ban its owner. This is how it avoids that.</p>
       </div>
@@ -197,7 +234,7 @@
 
     <section class="slab course" id="install" aria-labelledby="install-h">
       <div class="head">
-        <p class="kicker">// 05 · install</p>
+        <p class="kicker">// 06 · install</p>
         <h2 id="install-h">Put up the wall</h2>
         <p>For Linux with nftables and systemd, on x86_64 or aarch64.</p>
       </div>
