@@ -87,10 +87,14 @@ fn journal_entry(raw: &[u8]) -> Option<(u64, String)> {
     Some((micros / 1_000_000, crate::reader::message_of(&entry)?))
 }
 
-/// When a line in a log file was written, for the two formats the built-in
-/// filters read from files: nginx's "[31/Dec/2026:23:05:03 +0000]" and
-/// Vaultwarden's "[2026-12-31 23:05:03.123]", which is in local time.
+/// When a line in a log file was written, for the formats the built-in
+/// filters read from files: nginx's "[31/Dec/2026:23:05:03 +0000]",
+/// Vaultwarden's "[2026-12-31 23:05:03.123]", which is in local time, and
+/// JSON.
 fn line_time(line: &str) -> Option<u64> {
+    if line.starts_with('{') {
+        return json_time(&serde_json::from_str(line).ok()?);
+    }
     let mut brackets = line.split('[').skip(1).filter_map(|s| s.split(']').next());
     let when = brackets.find_map(|text| {
         if let Ok(t) = Timestamp::strptime("%d/%b/%Y:%H:%M:%S %z", text) {
@@ -106,6 +110,25 @@ fn line_time(line: &str) -> Option<u64> {
         )
     })?;
     when.try_into().ok()
+}
+
+/// The time in a JSON line, under the names programs commonly use for it.
+fn json_time(entry: &serde_json::Value) -> Option<u64> {
+    let names = ["ts", "time", "timestamp", "@timestamp", "StartUTC"];
+    names.iter().find_map(|name| {
+        let value = entry.get(name)?;
+        if let Some(text) = value.as_str() {
+            return text.parse::<Timestamp>().ok()?.as_second().try_into().ok();
+        }
+        // Seconds, or else milliseconds.
+        let number = value.as_f64()?;
+        let secs = if number > 1e11 {
+            number / 1000.0
+        } else {
+            number
+        };
+        (secs > 0.0).then_some(secs as u64)
+    })
 }
 
 /// What a set of settings would have done.

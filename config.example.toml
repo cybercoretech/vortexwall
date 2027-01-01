@@ -32,7 +32,8 @@ blocklists = []
 [[watch]]
 service = "sshd"    # systemd unit whose journal is watched ("ssh" on Debian/Ubuntu)
 
-# More logs to watch. Built-in filters: nginx, postfix, dovecot, vaultwarden.
+# More logs to watch. Built-in filters: caddy, dovecot, nginx, postfix,
+# traefik, vaultwarden.
 # Read "Watching more than SSH" in the README first, above all behind a proxy.
 # [[watch]]
 # file = "/var/log/nginx/access.log"

@@ -122,3 +122,89 @@ fn filter_names_cannot_leave_the_folder() {
         "{err}"
     );
 }
+
+const JSON: &str = r#"
+description = "d"
+format = "json"
+ip = "client.ip"
+match = [{ status = [401, 403], user.name = "<TEXT>", ok = false }]
+ignore = [{ msg = "probe <NUM>" }]
+[[example]]
+line = '{"client":{"ip":"203.0.113.9"},"status":401,"user":{"name":"bob"},"ok":false}'
+ip = "203.0.113.9"
+"#;
+
+fn json(line: &str) -> Option<String> {
+    let filter = Filter::load("j", JSON).unwrap();
+    filter.parse(line).map(|ip| ip.to_string())
+}
+
+#[test]
+fn json_lines_are_matched_by_field() {
+    let good = r#"{"status":403,"ok":false,"user":{"name":""},"client":{"ip":"203.0.113.9"}}"#;
+    assert_eq!(json(good).as_deref(), Some("203.0.113.9"));
+    for (from, to) in [
+        ("403", "200"),
+        ("403", "\"403\""),
+        ("false", "true"),
+        ("\"name\":\"\"", "\"name\":5"),
+        ("\"name\"", "\"nick\""),
+        ("203.0.113.9", "someone"),
+        ("{\"status\"", "{\"msg\":\"probe 7\",\"status\""),
+        ("}}", "}"),
+        ("}}", "}} {}"),
+    ] {
+        let line = good.replace(from, to);
+        assert_ne!(line, good);
+        assert_eq!(json(&line), None, "{line}");
+    }
+}
+
+#[test]
+fn json_fields_can_be_lists_have_dots_or_a_port() {
+    let line =
+        r#"{"status":401,"ok":false,"user.name":["x","y"],"client":{"ip":"[2001:db8::9]:443"}}"#;
+    assert_eq!(json(line).as_deref(), Some("2001:db8::9"));
+    let line = r#"{"status":401,"ok":false,"user":{"name":"x"},"client.ip":"203.0.113.9:80"}"#;
+    assert_eq!(json(line).as_deref(), Some("203.0.113.9"));
+}
+
+#[test]
+fn a_json_field_given_twice_bans_nobody() {
+    // What a username does in a log that doesn't escape its quotes.
+    for line in [
+        r#"{"client":{"ip":"203.0.113.9"},"status":401,"ok":false,"user":{"name":"x"},"client":{"ip":"6.6.6.6"}}"#,
+        r#"{"client":{"ip":"203.0.113.9","ip":"6.6.6.6"},"status":401,"ok":false,"user":{"name":"x"}}"#,
+    ] {
+        assert_eq!(json(line), None, "{line}");
+    }
+}
+
+#[test]
+fn deeply_nested_json_is_refused_not_followed() {
+    let deep = format!("{{\"a\":{}", "[".repeat(200_000));
+    assert_eq!(json(&deep), None);
+}
+
+#[test]
+fn mistakes_in_a_json_filter_are_explained() {
+    for (from, to, want) in [
+        ("ip = \"client.ip\"", "", "ip"),
+        ("client.ip\"", "request.headers.X-Real-Ip\"", "visitor"),
+        ("client.ip\"", "x_forwarded_for\"", "visitor"),
+        ("format = \"json\"", "", "json"),
+        ("\"json\"", "\"xml\"", "xml"),
+        ("<TEXT>", "<USER>", "<USER>"),
+        ("<TEXT>", "<IP>", "<IP>"),
+        ("false }", "0.5 }", "0.5"),
+        ("[401, 403]", "[]", "status"),
+        ("match = [{", "match = [{}, {", "match"),
+        ("match = [{", "match = ['x <IP>', {", "x <IP>"),
+        ("match = [{", "match = [{ other = 1 }, {", "example"),
+    ] {
+        let text = JSON.replacen(from, to, 1);
+        assert_ne!(text, JSON, "{from}");
+        let err = Filter::load("mine", &text).map(|_| ()).unwrap_err();
+        assert!(err.contains(want) && err.contains("mine"), "{want}: {err}");
+    }
+}

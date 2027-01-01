@@ -1,0 +1,30 @@
+# Failed password prompts (basic_auth), from Caddy's access log.
+#
+# The address is client_ip, which is the visitor behind a proxy once Caddy
+# has trusted_proxies set. Needs Caddy 2.7 or newer.
+description = "Caddy: failed basic_auth logins (access log)"
+format = "json"
+ip = "request.client_ip"
+
+# A password was sent, and Caddy itself refused it. An app behind Caddy that
+# answers 401, for an expired token say, doesn't count.
+[[match]]
+msg = "handled request"
+status = 401
+request.headers.Authorization = "<TEXT>"
+resp_headers.Www-Authenticate = "Basic <TEXT>"
+
+[[example]]
+line = '''{"level":"info","ts":1798773341.4615035,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"192.0.2.1","remote_port":"55952","client_ip":"203.0.113.9","proto":"HTTP/1.1","method":"GET","host":"example.com","uri":"/private/x","headers":{"Authorization":["REDACTED"],"User-Agent":["u\" 401 \\x"],"Accept":["*/*"]}},"bytes_read":0,"user_id":"","duration":0.814400724,"size":0,"status":401,"resp_headers":{"Server":["Caddy"],"Www-Authenticate":["Basic realm=\"restricted\""]}}'''
+ip = "203.0.113.9"
+
+# The browser's first request, before it asks for a password.
+[[example]]
+line = '''{"level":"info","ts":1798773339.8189096,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"203.0.113.9","remote_port":"55946","client_ip":"203.0.113.9","proto":"HTTP/1.1","method":"GET","host":"example.com","uri":"/private/x","headers":{"Accept":["*/*"],"User-Agent":["curl/8.24.0"]}},"bytes_read":0,"user_id":"","duration":0.000098654,"size":0,"status":401,"resp_headers":{"Server":["Caddy"],"Www-Authenticate":["Basic realm=\"restricted\""]}}'''
+
+[[example]]
+line = '''{"level":"info","ts":1798773340.63872,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"203.0.113.9","remote_port":"55950","client_ip":"203.0.113.9","proto":"HTTP/1.1","method":"GET","host":"example.com","uri":"/private/x","headers":{"Authorization":["REDACTED"],"User-Agent":["curl/8.24.0"],"Accept":["*/*"]}},"bytes_read":0,"user_id":"bob","duration":0.811925244,"size":2,"status":200,"resp_headers":{"Server":["Caddy"],"Content-Type":["text/plain; charset=utf-8"]}}'''
+
+# An app's own 401.
+[[example]]
+line = '''{"level":"info","ts":1798773341.5569177,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"203.0.113.9","remote_port":"55978","client_ip":"203.0.113.9","proto":"HTTP/1.1","method":"GET","host":"example.com","uri":"/api","headers":{"User-Agent":["curl/8.24.0"],"Accept":["*/*"],"Authorization":["REDACTED"]}},"bytes_read":0,"user_id":"","duration":0.000078927,"size":2,"status":401,"resp_headers":{"Server":["Caddy"],"Content-Type":["text/plain; charset=utf-8"]}}'''

@@ -244,7 +244,11 @@ filter = "nginx"
 [[watch]]
 file = "$work/app.log"
 filter = "myapp"
+[[watch]]
+file = "$work/caddy.log"
+filter = "caddy"
 E
+: >"$work/caddy.log"
 cat >"$work/filters.d/myapp.toml" <<'E'
 description = "My app"
 match = ["bad login <TEXT> from <IP>"]
@@ -271,11 +275,13 @@ holds blocklist4 10.0.0.1 && fail "blocked a private range"
 pass "the allowlist and known logins win over blocklists"
 
 for _ in 1 2 3; do
+    echo '{"msg":"handled request","request":{"client_ip":"198.51.100.23","headers":{"Authorization":["REDACTED"],"User-Agent":["\",\"client_ip\":\"6.6.6.6\""]}},"status":401,"resp_headers":{"Www-Authenticate":["Basic realm=\"x\""]}}' >>"$work/caddy.log"
     echo '198.51.100.21 - bob [31/Dec/2026:23:05:03 +0000] "GET / HTTP/1.1" 401 180 "-" "-"' >>"$work/access.log"
     echo "bad login x from 6.6.6.6 from 198.51.100.22" >>"$work/app.log"
 done
 logged "[BANNED] 198.51.100.21 for 1h"
 logged "[BANNED] 198.51.100.22 for 1h"
+logged "[BANNED] 198.51.100.23 for 1h"
 grep -qE '"net":"198.51.100.21","secs":3600,"source":".*access.log","times":1' "$work/events/bans.jsonl" ||
     fail "no event for the notifier: $(cat "$work/events/bans.jsonl")"
 grep -q 'bob' "$work/events/bans.jsonl" && fail "log text in an event"

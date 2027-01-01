@@ -1,0 +1,25 @@
+# Failed password prompts (the basicAuth middleware), from Traefik's access
+# log. Traefik has to write it as JSON: accessLog.format = "json". Its text
+# format can't be trusted to keep one request on one line.
+description = "Traefik: failed basicAuth logins (access log, JSON format)"
+format = "json"
+ip = "ClientHost"
+
+match = [{ DownstreamStatus = 401, ClientUsername = "<TEXT>" }]
+
+ignore = [
+  # The browser's first request, before it asks for a password.
+  { ClientUsername = ["", "-"] },
+  # The app behind Traefik answered this, not Traefik.
+  { OriginStatus = 401 },
+]
+
+[[example]]
+line = '''{"ClientAddr":"203.0.113.9:43698","ClientHost":"203.0.113.9","ClientPort":"43698","ClientUsername":"bo\"b ] 6.6.6.6 - x","DownstreamContentSize":17,"DownstreamStatus":401,"Duration":218498,"OriginContentSize":0,"OriginDuration":0,"OriginStatus":0,"RequestHost":"example.com","RequestMethod":"GET","RequestPath":"/","RequestProtocol":"HTTP/1.1","RouterName":"a@file","StartUTC":"2027-01-01T03:16:13.781187097Z","entryPointName":"web","level":"info","msg":"","time":"2027-01-01T03:16:13Z"}'''
+ip = "203.0.113.9"
+
+[[example]]
+line = '''{"ClientAddr":"203.0.113.9:43670","ClientHost":"203.0.113.9","ClientPort":"43670","ClientUsername":"","DownstreamContentSize":17,"DownstreamStatus":401,"Duration":177922,"OriginContentSize":0,"OriginDuration":0,"OriginStatus":0,"RequestHost":"example.com","RequestMethod":"GET","RequestPath":"/","RequestProtocol":"HTTP/1.1","RouterName":"a@file","StartUTC":"2027-01-01T03:16:13.762785919Z","entryPointName":"web","level":"info","msg":"","time":"2027-01-01T03:16:13Z"}'''
+
+[[example]]
+line = '''{"ClientAddr":"203.0.113.9:43686","ClientHost":"203.0.113.9","ClientPort":"43686","ClientUsername":"bob","DownstreamContentSize":11,"DownstreamStatus":401,"Duration":476569,"OriginContentSize":11,"OriginDuration":243514,"OriginStatus":401,"RequestHost":"example.com","RequestMethod":"GET","RequestPath":"/","RequestProtocol":"HTTP/1.1","RouterName":"a@file","StartUTC":"2027-01-01T03:16:13.771709191Z","entryPointName":"web","level":"info","msg":"","time":"2027-01-01T03:16:13Z"}'''
