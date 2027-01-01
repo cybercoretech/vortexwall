@@ -551,12 +551,13 @@ async fn run_daemon(args: Args) -> io::Result<()> {
                 }
                 match ban(decision.net, decision.secs, &mut firewall) {
                     Ok(()) => {
+                        // Saved first, so --why already knows a ban you see here.
+                        engine.confirm(&decision, now);
+                        save(engine.state());
                         println!(
                             "[BANNED] {} for {length} (threshold {} reached)",
                             decision.net, cfg.threshold
                         );
-                        engine.confirm(&decision, now);
-                        save(engine.state());
                     }
                     Err(e) => eprintln!("[ERROR] failed to ban {}: {e}", decision.net),
                 }

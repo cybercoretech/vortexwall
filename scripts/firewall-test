@@ -123,6 +123,17 @@ fail_logins 203.0.113.9
 logged "[BANNED] 203.0.113.9 for 4h"
 pass "a repeat offender is banned longer, even after a restart"
 
+# Hold up the history file: a ban must not be announced until it is saved,
+# or --why can come up empty right after one.
+mkfifo "$work/state/state.tmp"
+fail_logins 203.0.113.10
+sleep 0.5
+grep -qF "[BANNED] 203.0.113.10" "$work/log" && fail "announced a ban before saving it"
+cat "$work/state/state.tmp" >/dev/null
+logged "[BANNED] 203.0.113.10 for 1h"
+rm "$work/state/state.tmp"
+pass "a ban is saved before it is announced"
+
 kill "$daemon"
 wait "$daemon" 2>/dev/null || true
 daemon=
