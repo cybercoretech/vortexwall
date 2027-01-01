@@ -50,6 +50,7 @@ gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercor
 - **Log reading is locked away** — a separate process without firewall rights, sandboxed by the kernel
 - **IPv6 attackers can't hop** — failures are counted and banned per /64 block, not per address
 - **Tells you why** — `--why <ip>` shows the log lines behind a ban
+- **JSON output** — bans, reasons and health for your own scripts and dashboards
 - **Terminal interface** — see who is close to a ban and why others are banned, and try other settings on your past logs
 - **Pause** — let everyone in for a few minutes when someone is locked out; the kernel ends it, so it can't be forgotten
 - **Trial mode** — enforcement that switches itself off unless you confirm you can still get in
@@ -467,12 +468,34 @@ vortexwall                        # real enforcement — needs CAP_NET_ADMIN (or
 | `--why <ip>` | Show the log lines behind an address's latest ban (needs root) |
 | `--block <ip or range>` | Block it for good. `--note "why"` to remember the reason |
 | `--unblock <ip or range>` | Let it back in |
+| `--health` | Whether everything is in order. Fails if something isn't, so a monitor can run it |
+| `--json` | Answer in JSON, with `--bans`, `--why`, `--check` or `--health` |
 | `--check` | Check the config and every filter in it, and exit |
 | `--import-fail2ban [dir]` | Print a config made from fail2ban's settings, and say what couldn't be carried over |
 | `--update-blocklists` | Download the chosen blocklists and exit (the timer does this) |
 | `--test-notify` | Send a test message to every place in `notify.toml` (needs root) |
 | `--teardown` | **Remove the entire table** — every rule, every ban, gone |
 | `--admin --start/--stop/--restart/--status` | Wraps `systemctl` for whichever mode is in use, dry-run or enforcing |
+
+### For scripts and dashboards
+
+```bash
+vortexwall --bans --json | jq -r '.bans[].net'        # needs root
+vortexwall --health --json | jq '.checks[] | select(.status == "problem")'
+```
+
+| With `--json` | What you get |
+|---|---|
+| `--bans` | `bans`, each with `net`, `until`, `banned_at`, `times` and `source`; `blocked`, each with `net` and `note`; `paused_until` |
+| `--why <ip>` | `ban` with the log lines in `evidence`, and `active` if it still runs; `by_hand`; `lists`; `allowlisted` |
+| `--health` | `mode` (`enforcing`, `dry-run` or `stopped`), the number of `bans` and `blocked`, `paused_until`, and `checks` with a `status` of `ok`, `problem` or `unknown` |
+| `--check` | `watch` with the limits for each log, `blocklists`, `blocked` |
+
+Every answer is one line with `version` and `ok`. If something went wrong, `ok`
+is `false`, the command fails, and `error` says why. Times are seconds since
+1970. Fields may be added, but the ones here keep their meaning as long as
+`version` is 1. `evidence` has text that attackers wrote: escape it before you
+put it on a web page.
 
 ### As a service
 

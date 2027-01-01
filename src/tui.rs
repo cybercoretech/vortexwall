@@ -5,7 +5,7 @@
 //! that touch the firewall happen here.
 
 mod app;
-mod system;
+pub mod system;
 mod ui;
 
 use crate::config::{AppConfig, WatchConfig};

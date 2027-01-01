@@ -7,6 +7,7 @@ mod filter;
 mod firewall;
 mod history;
 mod import;
+mod json;
 mod lifts;
 mod lines;
 mod net;
@@ -20,14 +21,17 @@ mod tui;
 use clap::Parser;
 use engine::{Action, Engine};
 use firewall::Firewall;
+use json::Reasons;
 use net::Net;
 use reader::{Reader, Report};
+use serde_json::{json, Value};
 use state::State;
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tui::system::{self, Check};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -70,6 +74,13 @@ struct Args {
     /// Show why an address was banned: the log lines behind it (needs root).
     #[arg(long, value_name = "IP")]
     why: Option<IpAddr>,
+    /// Say whether everything is in order, and fail if it isn't. Without root
+    /// some of it can't be checked.
+    #[arg(long)]
+    health: bool,
+    /// Answer in JSON, for scripts: with --bans, --why, --check or --health.
+    #[arg(long)]
+    json: bool,
     /// Remove one IP's ban immediately and exit.
     #[arg(long, value_name = "IP")]
     unban: Option<String>,
@@ -349,38 +360,126 @@ fn update_blocklists(args: &Args) -> io::Result<()> {
 }
 
 /// Every reason an address is blocked, or was.
-fn why(args: &Args, ip: &IpAddr) -> Result<String, String> {
-    let now = unix_now();
-    let mut text = (State::load(&state::default_path())?)
-        .explain(ip, now)
-        .unwrap_or_default();
+fn why(args: &Args, ip: IpAddr) -> Result<Reasons, String> {
+    let ban = State::load(&state::default_path())?.find(&ip);
     let (cfg, _) = load_config(args, false).map_err(|e| e.to_string())?;
-    let mut listed = false;
-    for entry in blocked::read(&blocked::path(args.config.as_deref()))? {
-        if entry.net.contains(ip) {
-            listed = true;
-            text.push_str(&format!(
-                "{}: blocked for good: {}\n",
-                entry.net, entry.note
-            ));
-        }
-    }
-    for name in &cfg.blocklists {
-        let dir = blocklist::default_dir();
+    let mut by_hand = blocked::read(&blocked::path(args.config.as_deref()))?;
+    by_hand.retain(|entry| entry.net.contains(&ip));
+    let dir = blocklist::default_dir();
+    let on = |name: &String| {
         // --check reports a list that can't be used.
-        let list = blocklist::load(name, &dir, SystemTime::now(), false).unwrap_or_default();
-        if let Some(net) = list.nets.iter().find(|net| net.contains(ip)) {
-            listed = true;
-            text.push_str(&format!("{net}: on the list {}\n", blocklist::label(name)));
+        let list = blocklist::load(name, &dir, SystemTime::now(), false).ok()?;
+        let net = list.nets.into_iter().find(|net| net.contains(&ip))?;
+        Some((blocklist::label(name), net))
+    };
+    Ok(Reasons {
+        ip,
+        ban,
+        by_hand,
+        lists: cfg.blocklists.iter().filter_map(on).collect(),
+        allowlisted: cfg.allowlist.iter().any(|net| net.contains(&ip)),
+    })
+}
+
+fn bans_json(args: &Args) -> Result<Value, String> {
+    let text = |e: io::Error| e.to_string();
+    Ok(json::bans(
+        &nft::bans_with_time().map_err(text)?,
+        &State::load(&state::default_path())?,
+        &blocked::read(&blocked::path(args.config.as_deref()))?,
+        nft::paused().map_err(text)?,
+        unix_now(),
+    ))
+}
+
+fn check_json(args: &Args) -> Result<Value, String> {
+    let (cfg, _) = load_config(args, false).map_err(|e| e.to_string())?;
+    let watches = cfg.watch.iter().enumerate().map(|(index, watch)| {
+        let limits = cfg.limits(index);
+        json!({
+            "source": watch.source(),
+            "filter": watch.filter,
+            "threshold": limits.threshold,
+            "window_secs": limits.window_secs,
+            "ban_secs": limits.ban_secs,
+        })
+    });
+    let lists = cfg.blocklists.iter().map(|name| {
+        let list = blocklist::load(name, &blocklist::default_dir(), SystemTime::now(), false);
+        let trusted = match name.starts_with('/') {
+            true => config::check_trusted(Path::new(name)),
+            false => Ok(()),
+        };
+        json!({
+            "name": blocklist::label(name),
+            "entries": list.as_ref().ok().map(|l| l.nets.len()),
+            "not_used": list.as_ref().map(|l| l.skipped.as_slice()).unwrap_or_default(),
+            "error": list.as_ref().err().or(trusted.as_ref().err()),
+        })
+    });
+    let by_hand = blocked::read(&blocked::path(args.config.as_deref()))?;
+    Ok(json::answer(
+        true,
+        json!({
+            "watch": watches.collect::<Value>(),
+            "blocklists": lists.collect::<Value>(),
+            "blocked": by_hand.len(),
+        }),
+    ))
+}
+
+/// The Health screen for scripts: fails when something is wrong.
+fn health(args: &Args) -> Result<(Value, String), String> {
+    let (cfg, _) = load_config(args, false).map_err(|e| e.to_string())?;
+    let path = args.config.clone().or_else(config::default_config_path);
+    let by_hand = blocked::path(args.config.as_deref());
+    let system = system::look(&cfg, path.as_deref(), &by_hand);
+    let checks = system::checks(&cfg, &system);
+    let line = |(check, name, text): &(Check, String, String)| {
+        let mark = match check {
+            Check::Ok => "ok",
+            Check::Problem => "!!",
+            Check::Unknown => "??",
+        };
+        format!("{mark}  {name}: {text}\n")
+    };
+    Ok((
+        json::health(&system, &checks),
+        checks.iter().map(line).collect(),
+    ))
+}
+
+/// `--health`, and everything that can answer in JSON.
+fn report(args: &Args) -> ExitCode {
+    let answer = if args.health {
+        health(args).map(|(answer, text)| {
+            if !args.json {
+                print!("{text}");
+            }
+            answer
+        })
+    } else if let Some(ip) = args.why {
+        why(args, ip).map(|reasons| reasons.json(unix_now()))
+    } else if args.bans {
+        bans_json(args)
+    } else if args.check {
+        check_json(args)
+    } else {
+        Err("--json goes with --bans, --why, --check or --health".to_string())
+    };
+    let answer = answer.unwrap_or_else(|e| {
+        if !args.json {
+            eprintln!("[health] {e}");
         }
+        json::error(&e)
+    });
+    if args.json {
+        println!("{answer}");
     }
-    if listed && cfg.allowlist.iter().any(|net| net.contains(ip)) {
-        text.push_str("It can connect anyway: it is on the allowlist.\n");
+    match answer["ok"] == true {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
     }
-    if text.is_empty() {
-        text = format!("{ip} has no ban on record, and is on no list.\n");
-    }
-    Ok(text)
 }
 
 fn block_or_unblock(args: &Args) -> Result<String, String> {
@@ -564,6 +663,10 @@ async fn run(args: Args) -> ExitCode {
         };
     }
 
+    if args.json || args.health {
+        return report(&args);
+    }
+
     if let Some(dir) = &args.import_fail2ban {
         return match import::run(dir) {
             Ok(()) => ExitCode::SUCCESS,
@@ -690,9 +793,9 @@ async fn run(args: Args) -> ExitCode {
     }
 
     if let Some(ip) = &args.why {
-        return match why(&args, ip) {
-            Ok(text) => {
-                print!("{text}");
+        return match why(&args, *ip) {
+            Ok(reasons) => {
+                print!("{}", reasons.text(unix_now()));
                 ExitCode::SUCCESS
             }
             Err(e) => {
