@@ -46,10 +46,24 @@ reaches && fail "a banned address still got through"
 reaches || fail "unban didn't restore access"
 pass "a ban drops packets and an unban restores them"
 
+"$bin" --test-ban 192.0.2.1 >/dev/null
+"$bin" --pause 1 >/dev/null || fail "pause failed"
+reaches || fail "a banned address is still blocked during a pause"
+"$bin" --resume >/dev/null
+reaches && fail "the ban didn't come back after a pause"
+nft 'add element inet vortexwall paused { ipv4 timeout 1s, ipv6 timeout 1s }'
+reaches || fail "a timed pause doesn't work"
+sleep 1.2
+reaches && fail "a pause didn't end by itself"
+"$bin" --pause 0 >/dev/null 2>&1 && fail "accepted a pause of 0 minutes"
+"$bin" --unban 192.0.2.1 >/dev/null
+pass "a pause lets everyone in and ends by itself"
+
 "$bin" --test-ban 192.168.1.1 >/dev/null 2>&1 && fail "banned a private address"
 pass "private addresses are refused"
 
 "$bin" --teardown >/dev/null
+"$bin" --pause 1 >/dev/null 2>&1 && fail "paused a firewall that isn't there"
 nft -f - <<'E'
 add table inet vortexwall
 add set inet vortexwall blackhole6 { type ipv6_addr; flags timeout; }
@@ -118,7 +132,17 @@ kill "$daemon"
 wait "$daemon" 2>/dev/null || true
 "$bin" --unban 203.0.113.9 >/dev/null
 : >"$work/journal"
+"$bin" --pause 5 >/dev/null
 start
+sleep 0.5
+nft flush ruleset
+fail_logins 203.0.113.11
+logged "[BANNED] 203.0.113.11 for 1h"
+nft list set inet vortexwall paused | grep -q 'ipv4 timeout' || fail "a wiped table lost its pause"
+pass "a pause survives a firewall reload"
+"$bin" --resume >/dev/null
+grep -q '"source":"sshd"' "$work/state/state.json" || fail "the log that caught it isn't saved"
+
 fail_logins 203.0.113.9
 logged "[BANNED] 203.0.113.9 for 4h"
 pass "a repeat offender is banned longer, even after a restart"

@@ -14,6 +14,8 @@ const DAY: u64 = 86_400;
 pub struct Ban {
     pub net: Net,
     pub secs: u64,
+    /// The log that caught it; the caller fills this in.
+    pub source: String,
     pub evidence: Vec<String>,
 }
 
@@ -27,6 +29,25 @@ pub enum Action {
     Throttled(Net),
     /// A loopback or private address failed to log in.
     Protected(IpAddr),
+}
+
+/// What one log line says, once read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Seen {
+    /// A successful SSH login.
+    Login(IpAddr),
+    /// An sshd failure, tied to its connection.
+    Ssh(AuthEvent),
+    /// One failed login on any other service.
+    Failed(IpAddr),
+}
+
+/// Read one line from sshd.
+pub fn read_sshd(line: &str) -> Option<Seen> {
+    match detector::parse_login(line) {
+        Some(ip) => Some(Seen::Login(ip)),
+        None => detector::parse(line).map(Seen::Ssh),
+    }
 }
 
 pub struct Engine {
@@ -50,18 +71,31 @@ impl Engine {
         &self.state
     }
 
-    fn block(&self, ip: IpAddr) -> Net {
+    pub fn tracker(&self) -> &FailureTracker {
+        &self.tracker
+    }
+
+    /// The range an address is counted and banned as.
+    pub fn block(&self, ip: IpAddr) -> Net {
         Net::block(ip, self.cfg.ipv6_prefix)
     }
 
     /// Take in one line from sshd.
+    #[cfg(test)]
     pub fn handle(&mut self, line: &str, now: u64) -> Option<Action> {
-        if let Some(ip) = detector::parse_login(line) {
-            self.trust(ip, now);
-            return None;
+        self.take(&read_sshd(line)?, line, now)
+    }
+
+    /// Take in a line that was read before.
+    pub fn take(&mut self, seen: &Seen, line: &str, now: u64) -> Option<Action> {
+        match seen {
+            Seen::Login(ip) => {
+                self.trust(*ip, now);
+                None
+            }
+            Seen::Ssh(event) => self.count(event, line, now),
+            Seen::Failed(ip) => self.failed_login(*ip, line, now),
         }
-        let event = detector::parse(line)?;
-        self.count(&event, line, now)
     }
 
     /// Take in one failed login on any other service.
@@ -115,6 +149,7 @@ impl Engine {
         Some(Action::Ban(Ban {
             net,
             secs: self.ban_length(&net, now),
+            source: String::new(),
             evidence,
         }))
     }
@@ -140,6 +175,7 @@ impl Engine {
             times: self.earlier_bans(&ban.net, now).saturating_add(1),
             banned_at: now,
             until: now + ban.secs,
+            source: ban.source.clone(),
             evidence: ban.evidence.clone(),
         };
         self.state.offenders.insert(ban.net, record);
@@ -152,7 +188,7 @@ impl Engine {
         }
     }
 
-    fn is_trusted(&self, block: &Net, now: u64) -> bool {
+    pub fn is_trusted(&self, block: &Net, now: u64) -> bool {
         self.state
             .logins
             .get(block)

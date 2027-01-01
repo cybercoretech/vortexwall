@@ -14,6 +14,9 @@ const SET4: &str = "blackhole";
 /// Holds whole IPv6 blocks. Before 0.2 this was `blackhole6`, which could only
 /// hold single addresses; nftables can't change that on an existing set.
 const SET6: &str = "blackhole6_blocks";
+/// While this holds an IP version, everything from it passes: a pause. The
+/// entries expire by themselves, so nothing has to be running to end one.
+const PAUSED: &str = "paused";
 const NOT_FOUND: &str = "No such file or directory";
 
 /// Idempotent — safe to call on every startup. `add` (not `create`)
@@ -28,6 +31,7 @@ pub fn setup() -> io::Result<()> {
 add table {table}
 add set {table} blackhole {{ type ipv4_addr; flags timeout; }}
 add set {table} {SET6} {{ type ipv6_addr; flags interval, timeout; }}
+add set {table} {PAUSED} {{ type nf_proto; flags timeout; }}
 add set {table} allowed4 {{ type ipv4_addr; flags interval; auto-merge; }}
 add set {table} allowed6 {{ type ipv6_addr; flags interval; auto-merge; }}
 add set {table} blocklist4 {{ type ipv4_addr; flags interval; auto-merge; }}
@@ -36,6 +40,7 @@ flush set {table} blocklist4
 flush set {table} blocklist6
 add chain {table} drop_blackholed {{ type filter hook prerouting priority -300; policy accept; }}
 flush chain {table} drop_blackholed
+add rule {table} drop_blackholed meta nfproto @{PAUSED} accept
 add rule {table} drop_blackholed ip saddr @blackhole drop
 add rule {table} drop_blackholed ip6 saddr @{SET6} drop
 add rule {table} drop_blackholed ip saddr @allowed4 accept
@@ -132,6 +137,97 @@ pub fn unban(ip: IpAddr) -> io::Result<Vec<Net>> {
         run_script(&delete_elements(&covering))?;
     }
     Ok(covering)
+}
+
+/// Lift exactly this ban.
+pub fn lift(net: Net) -> io::Result<()> {
+    run_script(&delete_elements(&[net]))
+}
+
+/// Let everything through for a while. Bans and blocklists stay in place and
+/// keep running down; they apply again when the pause ends.
+pub fn pause(secs: u64) -> io::Result<()> {
+    run_script(&format!(
+        "flush set {TABLE} {PAUSED}\n\
+         add element {TABLE} {PAUSED} {{ ipv4 timeout {secs}s, ipv6 timeout {secs}s }}\n"
+    ))
+}
+
+pub fn resume() -> io::Result<()> {
+    run_script(&format!("flush set {TABLE} {PAUSED}\n"))
+}
+
+/// Seconds left of a pause; `None` when there isn't one.
+pub fn paused() -> io::Result<Option<u64>> {
+    let listing = list_set(PAUSED)?;
+    Ok(parse_timed(&listing).first().map(|(_, left)| *left))
+}
+
+/// Every current ban, with the seconds it has left.
+pub fn bans_with_time() -> io::Result<Vec<(Net, u64)>> {
+    let listings = [list_set(SET4)?, list_set(SET6)?];
+    Ok(listings
+        .iter()
+        .flat_map(|listing| parse_timed(listing))
+        .filter_map(|(net, left)| Some((net.parse().ok()?, left)))
+        .collect())
+}
+
+/// `nft`'s text listing of one of our sets; empty if it isn't there.
+fn list_set(set: &str) -> io::Result<String> {
+    let output = nft()
+        .args(["list", "set"])
+        .args(TABLE.split_whitespace())
+        .arg(set)
+        .output()?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else if stderr_of(&output).contains(NOT_FOUND) {
+        Ok(String::new())
+    } else {
+        Err(nft_error("list set", &output))
+    }
+}
+
+/// The entries of a set listing, each with the seconds until it expires.
+fn parse_timed(listing: &str) -> Vec<(String, u64)> {
+    let entries = listing
+        .split_once("elements = {")
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .map_or("", |(entries, _)| entries);
+    entries
+        .split(',')
+        .filter_map(|entry| {
+            let mut words = entry.split_whitespace();
+            let name = words.next()?;
+            words.find(|word| *word == "expires")?;
+            Some((name.to_string(), parse_duration(words.next()?)?))
+        })
+        .collect()
+}
+
+/// "1h59m58s960ms" in whole seconds.
+fn parse_duration(text: &str) -> Option<u64> {
+    let mut rest = text;
+    let mut secs = 0;
+    while !rest.is_empty() {
+        let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+        let n: u64 = rest[..digits].parse().ok()?;
+        rest = &rest[digits..];
+        let unit = rest
+            .find(|c: char| c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        secs += match &rest[..unit] {
+            "d" => n * 86_400,
+            "h" => n * 3600,
+            "m" => n * 60,
+            "s" => n,
+            "ms" => 0,
+            _ => return None,
+        };
+        rest = &rest[unit..];
+    }
+    (!text.is_empty()).then_some(secs)
 }
 
 /// Every current ban, parsed from `nft`'s plain-text set listing.
@@ -280,5 +376,36 @@ mod tests {
             &full.replace("\tip saddr @blackhole drop\n", "")
         ));
         assert!(!rules_present(""));
+    }
+
+    #[test]
+    fn bans_come_with_their_time_left() {
+        let listing = "table inet vortexwall {\n\tset blackhole {\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t\telements = { 198.51.100.7 timeout 1h expires 59m58s960ms,\n\t\t\t     203.0.113.9 timeout 7d expires 6d23h1m2s }\n\t}\n}";
+        assert_eq!(
+            parse_timed(listing),
+            vec![
+                ("198.51.100.7".to_string(), 3598),
+                ("203.0.113.9".to_string(), 6 * 86_400 + 23 * 3600 + 62),
+            ]
+        );
+        assert_eq!(
+            parse_timed("table inet vortexwall {\n\tset x {\n\t}\n}"),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn a_pause_is_read_back_in_seconds() {
+        let listing = "elements = { ipv4 timeout 15m expires 14m59s500ms,\n ipv6 timeout 15m expires 14m59s500ms }";
+        assert_eq!(parse_timed(listing)[0], ("ipv4".to_string(), 899));
+    }
+
+    #[test]
+    fn a_duration_needs_numbers_with_known_units() {
+        assert_eq!(parse_duration("500ms"), Some(0));
+        assert_eq!(parse_duration("2s"), Some(2));
+        assert_eq!(parse_duration("1h30"), None);
+        assert_eq!(parse_duration("5w"), None);
+        assert_eq!(parse_duration(""), None);
     }
 }

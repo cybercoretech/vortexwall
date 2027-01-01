@@ -42,6 +42,8 @@ gh attestation verify vortexwall-x86_64-unknown-linux-gnu.tar.gz --repo cybercor
 - **Lockout guard** — an address that logged in successfully in the last 30 days is not banned automatically
 - **IPv6 attackers can't hop** — failures are counted and banned per /64 block, not per address
 - **Tells you why** — `--why <ip>` shows the log lines behind a ban
+- **Terminal interface** — see who is close to a ban and why others are banned, and try other settings on your past logs
+- **Pause** — let everyone in for a few minutes when someone is locked out; the kernel ends it, so it can't be forgotten
 - **Trial mode** — enforcement that switches itself off unless you confirm you can still get in
 - Bans via a dedicated `inet vortexwall` nftables table — separate from `ufw`'s own tables, no conflict
 - Bans **auto-expire** via nftables' native set timeouts — no cleanup thread, no orphaned rules if the daemon dies
@@ -188,6 +190,38 @@ and anyone who logged in over SSH in the last 30 days always win over a list,
 private ranges on a list are ignored, and a list that hasn't been refreshed for
 7 days is no longer used. Needs `curl`.
 
+## 🖥 Terminal interface
+
+```bash
+sudo vortexwall --tui
+```
+
+| Screen | What it shows |
+|---|---|
+| **Live** | Who is failing to log in right now and how close each address is to a ban, the last 24 hours, and the log |
+| **Bans** | Every ban, its time left, which log caught it and the lines behind it. `u` lifts one |
+| **Replay** | Your past logs run through other settings: how many addresses they would ban, and whether that includes one you log in from. Changes nothing |
+| **Health** | Whether the service, config, firewall table and blocklists are in order |
+
+`p` pauses, `?` lists the keys. Without root you get Live, Replay and part of
+Health, as far as your user may read the logs. Set `CYBERGRID_THEME` to use a
+[Cybercore theme](https://cybercoretech.github.io/cybercore/).
+
+Replay reads up to 30 days of the systemd journal. Log files are included when
+their lines carry a time in nginx's or Vaultwarden's format, and only the
+current file is read, not the rotated ones. An address that was banned at the
+time stopped leaving lines, so stricter or looser settings are an estimate.
+
+**Pausing** lets everyone past VortexWall, including banned and listed
+addresses, for a set time. `ufw` and your other rules still apply. Bans keep
+running down during a pause, and those with time left apply again after it. A
+reboot ends a pause too.
+
+```bash
+sudo vortexwall --pause 15     # minutes
+sudo vortexwall --resume       # end it sooner
+```
+
 ## ▶️ Running
 
 ```bash
@@ -203,6 +237,9 @@ vortexwall                        # real enforcement — needs CAP_NET_ADMIN (or
 | `--dry-run` | Run the daemon, log what *would* be banned, never touch nftables |
 | `--setup` | Create the nftables table/set/chain and exit (idempotent) |
 | `--test-ban <ip>` | Ban one IP immediately, bypassing log detection — refuses loopback/private ranges. For testing the mechanism against a safe address (RFC 5737 documentation ranges: `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) |
+| `--tui` | Open the terminal interface |
+| `--pause <minutes>` | Let everyone in for 1 to 1440 minutes (needs root) |
+| `--resume` | End a pause now |
 | `--bans` | List currently-banned IPs (needs root) |
 | `--unban <ip>` | Lift the ban covering this address immediately |
 | `--why <ip>` | Show the log lines behind an address's latest ban (needs root) |
@@ -286,7 +323,7 @@ either way — it's all in the one table `--teardown` deletes.
 - [x] CIDR ranges in `allowlist`
 - [x] Longer bans for repeat offenders, lockout guard, trial mode, signed releases
 - [x] More services than `sshd`, your own filters, shared blocklists
-- [ ] Terminal interface
+- [x] Terminal interface, replay, pause
 - [x] Persistent ban history across restarts (in-progress failure counts are still forgotten)
 - [ ] Restore active bans after a reboot
 

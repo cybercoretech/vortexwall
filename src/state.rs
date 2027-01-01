@@ -15,6 +15,9 @@ pub struct Record {
     pub times: u32,
     pub banned_at: u64,
     pub until: u64,
+    /// The log that caught it. Empty in history written before 0.4.
+    #[serde(default)]
+    pub source: String,
     /// The log lines behind the latest ban.
     pub evidence: Vec<String>,
 }
@@ -72,15 +75,22 @@ impl State {
         let plural = if record.times == 1 { "time" } else { "times" };
         let mut text = format!("{net}: banned {} {plural}, {status}\n", record.times);
         for line in &record.evidence {
-            // Log text is the attacker's; don't let it drive the terminal.
-            let line: String = line
-                .chars()
-                .map(|c| if c.is_control() { '?' } else { c })
-                .collect();
-            text.push_str(&format!("  {line}\n"));
+            text.push_str(&format!("  {}\n", printable(line)));
         }
         Some(text)
     }
+}
+
+/// Log text is the attacker's; don't let it drive the terminal, or reorder
+/// what is shown around it.
+pub fn printable(line: &str) -> String {
+    line.chars()
+        .map(|c| match c {
+            '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '?',
+            c if c.is_control() => '?',
+            c => c,
+        })
+        .collect()
 }
 
 /// "2d 3h", "4h 10m", "45s": the two largest units.

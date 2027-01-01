@@ -163,6 +163,8 @@ pub struct FailureTracker {
     threshold: usize,
     max_tracked: usize,
     history: HashMap<Net, Offender>,
+    /// Failures counted so far, over all addresses.
+    pub counted: u64,
 }
 
 impl FailureTracker {
@@ -172,6 +174,7 @@ impl FailureTracker {
             threshold,
             max_tracked,
             history: HashMap::new(),
+            counted: 0,
         }
     }
 
@@ -222,9 +225,20 @@ impl FailureTracker {
 
         if counts {
             offender.failures.push_back(now);
+            self.counted += 1;
         }
         (counts && offender.failures.len() == self.threshold)
             .then(|| offender.evidence.iter().cloned().collect())
+    }
+
+    /// Failures inside the window, for every address that has any.
+    pub fn standing(&self) -> impl Iterator<Item = (Net, usize)> + '_ {
+        let all = self.history.iter();
+        all.map(|(net, offender)| (*net, offender.failures.len()))
+    }
+
+    pub fn failures(&self, block: &Net) -> usize {
+        self.history.get(block).map_or(0, |o| o.failures.len())
     }
 
     /// Make room by dropping the address that has been quiet the longest, so

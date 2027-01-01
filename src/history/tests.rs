@@ -1,0 +1,110 @@
+use super::*;
+use crate::engine::read_sshd;
+use std::io::Write;
+
+const DAY: u64 = 86_400;
+const NOW: u64 = 1_798_750_000;
+
+fn cfg(toml: &str) -> AppConfig {
+    toml::from_str(toml).unwrap()
+}
+
+fn fail(ip: &str, at: u64) -> Entry {
+    let line = format!(
+        "Failed password for root from {ip} port {} ssh2",
+        at % 60_000
+    );
+    Entry {
+        at,
+        seen: read_sshd(&line).unwrap(),
+    }
+}
+
+fn login(ip: &str, at: u64) -> Entry {
+    Entry {
+        at,
+        seen: Seen::Login(ip.parse().unwrap()),
+    }
+}
+
+fn nets(list: &[&str]) -> BTreeSet<Net> {
+    list.iter().map(|n| n.parse().unwrap()).collect()
+}
+
+fn burst(ip: &str, n: u64, at: u64) -> Vec<Entry> {
+    (0..n).map(|i| fail(ip, at + i)).collect()
+}
+
+#[test]
+fn stricter_settings_ban_more() {
+    let mut past = burst("203.0.113.9", 5, NOW);
+    past.extend(burst("203.0.113.10", 3, NOW + 100));
+    past.push(fail("192.168.1.5", NOW + 200));
+    let normal = replay(&cfg(""), &past, 0);
+    assert_eq!(normal.banned, nets(&["203.0.113.9"]));
+    assert_eq!(normal.failed, 2, "private addresses don't count");
+    let strict = replay(&cfg("threshold = 3"), &past, 0);
+    assert_eq!(strict.banned, nets(&["203.0.113.9", "203.0.113.10"]));
+}
+
+#[test]
+fn only_the_chosen_days_are_replayed_but_older_logins_still_protect() {
+    let mut past = burst("203.0.113.9", 5, NOW - 9 * DAY);
+    past.push(login("198.51.100.50", NOW - 8 * DAY));
+    past.extend(burst("198.51.100.50", 5, NOW));
+    let outcome = replay(&cfg(""), &past, NOW - 7 * DAY);
+    assert_eq!(outcome.banned, nets(&[]));
+    assert_eq!(outcome.spared, nets(&["198.51.100.50"]));
+}
+
+#[test]
+fn logins_show_the_worst_run_of_failures() {
+    let mut past = burst("198.51.100.50", 2, NOW);
+    past.extend(burst("198.51.100.50", 7, NOW + 5000));
+    past.push(login("198.51.100.50", NOW + 5010));
+    past.push(login("192.168.1.5", NOW));
+    past.extend(burst("203.0.113.9", 9, NOW));
+    let found = logins(&cfg(""), &past, 0);
+    assert_eq!(found.len(), 2, "only addresses that got in");
+    assert_eq!((found[0].worst, found[0].at), (7, NOW + 5006));
+    assert!(!found[0].private && found[1].private);
+}
+
+#[test]
+fn log_files_are_read_with_their_own_times() {
+    assert_eq!(
+        line_time(r#"1.2.3.4 - bob [31/Dec/2026:23:05:03 +0100] "GET / HTTP/1.1" 401 1"#),
+        Some(1_798_754_703)
+    );
+    let now = Local::now();
+    let line = format!(
+        "[{}][vaultwarden::api][ERROR] x",
+        now.format("%Y-%m-%d %H:%M:%S%.3f")
+    );
+    assert_eq!(line_time(&line), Some(now.timestamp() as u64));
+    assert_eq!(line_time("bad login [bob] from 1.2.3.4"), None);
+}
+
+#[test]
+fn a_file_without_times_is_reported_not_guessed() {
+    let path = std::env::temp_dir().join(format!("vortexwall-history-{}", std::process::id()));
+    let mut file = std::fs::File::create(&path).unwrap();
+    writeln!(file, "bad login bob from 1.2.3.4").unwrap();
+    let watch = WatchConfig {
+        service: None,
+        file: Some(path.clone()),
+        filter: "x".into(),
+    };
+    let mut lines = 0;
+    assert!(!read(&watch, 0, NOW, |_, _| lines += 1));
+    writeln!(file, "[31/Dec/2026:00:00:00 +0000] bad login").unwrap();
+    assert!(read(&watch, 0, u64::MAX, |_, _| lines += 1));
+    assert_eq!(lines, 1);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn journal_entries_keep_their_time() {
+    let raw = br#"{"MESSAGE":"hi","__REALTIME_TIMESTAMP":"1798750000123456"}"#;
+    assert_eq!(journal_entry(raw), Some((NOW, "hi".to_string())));
+}
