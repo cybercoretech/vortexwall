@@ -273,7 +273,7 @@
             <tr><th scope="row">Programs it can watch</th><td>32</td><td>About 100</td><td>88</td><td>Large online hub</td><td>SSH, mail, FTP, web and more</td></tr>
             <tr><th scope="row">Active bans after a reboot</th><td>Restored</td><td>Restored</td><td>Restored</td><td>Restored</td><td>Only permanent ones</td></tr>
             <tr><th scope="row">Ban notifications</th><td>Email, ntfy, chat apps, webhook</td><td>Email and many more</td><td>Webhook</td><td>Slack, email and more</td><td>No</td></tr>
-            <tr><th scope="row">In distribution packages</th><td>Not yet</td><td>Yes</td><td>Planned</td><td>Yes</td><td>Yes</td></tr>
+            <tr><th scope="row">In distribution packages</th><td>AUR, <code>.deb</code> and <code>.rpm</code> to download</td><td>Yes</td><td>Planned</td><td>Yes</td><td>Yes</td></tr>
           </tbody>
         </table>
       </div>
@@ -300,11 +300,12 @@
       </div>
       <ol class="steps">
         <li>
-          <div><h3>Install the package</h3><p>The first two lines are for Debian 12, Ubuntu 22.04 and newer. The last one is for Fedora, RHEL 9, Rocky and AlmaLinux. On ARM, write <code>aarch64</code> instead of <code>x86_64</code>.</p></div>
+          <div><h3>Install the package</h3><p>From top to bottom: Debian 12, Ubuntu 22.04 and newer; Fedora, RHEL 9, Rocky and AlmaLinux; Arch Linux, from the <a href="https://aur.archlinux.org/packages/vortexwall-bin" target="_blank" rel="noopener">AUR<span class="sr"> (opens in a new tab)</span></a>. On ARM, write <code>aarch64</code> instead of <code>x86_64</code> in the first two.</p></div>
           <div class="stack">
             <div class="cmd"><pre class="one">curl -fsSLO https://github.com/cybercoretech/vortexwall/releases/latest/download/vortexwall-x86_64.deb
 sudo apt install ./vortexwall-x86_64.deb</pre></div>
             <div class="cmd"><pre class="one">sudo dnf install https://github.com/cybercoretech/vortexwall/releases/latest/download/vortexwall-x86_64.rpm</pre></div>
+            <div class="cmd"><pre class="one">yay -S vortexwall-bin</pre></div>
           </div>
         </li>
         <li>
