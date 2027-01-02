@@ -8,6 +8,7 @@ fn event(net: &str, at: u64) -> Event {
         source: "sshd".to_string(),
         times: 1,
         scan: false,
+        alert: false,
     }
 }
 
@@ -41,6 +42,46 @@ fn scans_are_told_apart_from_bans() {
     let (bans, scans) = request.split_once("\"scans\":").unwrap();
     assert!(bans.contains("198.51.100.1\",\"secs") && !bans.contains("\"net\":\"192.168"));
     assert!(scans.contains("\"net\":\"192.168.0.10\""), "{scans}");
+}
+
+#[test]
+fn alerts_are_told_apart_from_bans() {
+    let alert = Event {
+        secs: 0,
+        source: "nginx".to_string(),
+        alert: true,
+        ..event("203.0.113.9", 0)
+    };
+    let only = settings(SLACK).message(vec![alert.clone()]);
+    assert_eq!(
+        only.title,
+        "VortexWall reported 1 address without a ban on web1"
+    );
+    assert_eq!(
+        only.text,
+        "203.0.113.9 kept failing (nginx), not banned because of alert_only"
+    );
+    let all = settings(SLACK).message(vec![
+        event("198.51.100.1", 0),
+        scan("192.168.0.10"),
+        alert.clone(),
+        alert,
+    ]);
+    assert_eq!(
+        all.title,
+        "VortexWall banned 1 address, saw 1 scanning ports and reported 2 without a ban on web1"
+    );
+
+    // Programs reading "bans" must not take an alert for one.
+    let hook = settings("[[send]]\ntype = \"webhook\"\nurl = \"https://example.org\"");
+    let request = hook.send[0].request(&all).unwrap().replace('\\', "");
+    let (alerts, others) = request.split_once("\"bans\":").unwrap();
+    assert!(alerts.contains("\"alerts\":[") && alerts.contains("203.0.113.9"));
+    assert!(!others
+        .split("\"message\"")
+        .next()
+        .unwrap()
+        .contains("203.0.113.9"));
 }
 
 #[test]

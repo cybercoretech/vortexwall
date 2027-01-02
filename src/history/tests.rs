@@ -177,3 +177,15 @@ fn journal_entries_keep_their_time() {
     let entry = journal_entry(raw, &mut Journal::default());
     assert_eq!(entry, Some((NOW, "hi".to_string())));
 }
+
+#[test]
+fn failures_that_are_only_reported_bring_nobody_closer_to_a_ban() {
+    let cfg = cfg("[[watch]]\nservice = 'sshd'\n[[watch]]\nservice = 'web'\nalert_only = true");
+    let mut past = burst("198.51.100.50", 9, NOW);
+    for entry in &mut past {
+        entry.watch = 1;
+    }
+    past.push(login("198.51.100.50", NOW + 10));
+    assert_eq!(logins(&cfg, &past, 0)[0].worst, 0);
+    assert_eq!(replay(&cfg, &past, 0).banned, nets(&[]));
+}

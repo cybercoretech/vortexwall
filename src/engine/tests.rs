@@ -468,3 +468,65 @@ fn addresses_of_names_are_allowlisted_until_they_change() {
     ));
     assert!(e.is_allowlisted(&net("198.51.100.7")));
 }
+
+/// An app that may only be reported, next to sshd with the general limits.
+const TRIED_OUT: &str = "[[watch]]\nservice = 'sshd'\n\
+    [[watch]]\nfile = '/srv/app.log'\nfilter = 'nginx'\nalert_only = true";
+
+/// Failed logins on the app in `TRIED_OUT`.
+fn fail_on_app(engine: &mut Engine, ip: &str, times: usize, now: u64) -> Option<Action> {
+    let seen = Seen::Failed(ip.parse().unwrap());
+    (0..times).fold(None, |found, _| engine.take(1, &seen, "", now).or(found))
+}
+
+#[test]
+fn an_alert_only_log_reports_and_never_bans() {
+    let mut e = engine(TRIED_OUT);
+    assert!(fail_on_app(&mut e, BAD, 4, NOW).is_none());
+    let found = fail_on_app(&mut e, BAD, 1, NOW);
+    assert!(matches!(found, Some(Action::Alerted(net)) if net.to_string() == BAD));
+    assert!(e.active_bans(NOW).is_empty());
+    // Going on is one message an hour, not one for every five failures.
+    assert!(fail_on_app(&mut e, BAD, 50, NOW + 60).is_none());
+    let later = fail_on_app(&mut e, BAD, 5, NOW + 2 * 3600);
+    assert!(matches!(later, Some(Action::Alerted(_))));
+}
+
+#[test]
+fn failures_on_an_alert_only_log_do_not_add_up_to_a_ban_elsewhere() {
+    let mut e = engine(TRIED_OUT);
+    fail_on_app(&mut e, BAD, 4, NOW);
+    assert!(e.handle(&failed(BAD, 1), NOW).is_none());
+    assert!(matches!(attack(&mut e, BAD, NOW), Action::Ban(_)));
+}
+
+#[test]
+fn an_alert_about_one_log_does_not_silence_another() {
+    let mut e = engine(&format!("{TRIED_OUT}\n{SCAN}\nalert_only = true"));
+    fail_on_app(&mut e, BAD, 5, NOW);
+    for port in 1..=5 {
+        let ip = BAD.parse().unwrap();
+        let found = e.take(2, &Seen::Probe { ip, port }, "", NOW);
+        assert_eq!(found.is_some(), port == 5, "{port}");
+    }
+}
+
+#[test]
+fn an_alert_only_log_still_knows_who_is_protected() {
+    let mut e = engine(&format!("allowlist = [\"198.51.100.7\"]\n{TRIED_OUT}"));
+    assert!(fail_on_app(&mut e, "198.51.100.7", 50, NOW).is_none());
+    let home = fail_on_app(&mut e, "192.168.0.10", 1, NOW);
+    assert!(matches!(home, Some(Action::Protected(_))));
+    e.learn_login(BAD.parse().unwrap(), NOW - DAY);
+    let known = fail_on_app(&mut e, BAD, 5, NOW);
+    assert!(matches!(known, Some(Action::Spared(_))));
+}
+
+#[test]
+fn nobody_is_close_to_a_ban_on_an_alert_only_log() {
+    let mut e = engine(TRIED_OUT);
+    fail_on_app(&mut e, BAD, 4, NOW);
+    assert_eq!(e.standing().count(), 0);
+    e.handle(&failed(BAD, 1), NOW);
+    assert_eq!(e.standing().count(), 1);
+}

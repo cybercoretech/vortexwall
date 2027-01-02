@@ -52,7 +52,8 @@ pub struct WatchConfig {
     /// Set by a filter that may only read syslog entries.
     #[serde(skip)]
     pub syslog_only: bool,
-    /// Port scans only: send a message, never ban.
+    /// Send a message, never ban. Failures here are counted apart, so they
+    /// can't add to a ban for another log either.
     #[serde(default)]
     pub alert_only: bool,
 }
@@ -71,6 +72,7 @@ impl WatchConfig {
             || self.threshold.is_some()
             || self.window_secs.is_some()
             || self.ban_secs.is_some()
+            || self.alert_only
     }
 
     pub fn is_port_scan(&self) -> bool {
@@ -331,9 +333,6 @@ fn validate_watch(watch: &WatchConfig) -> Result<(), String> {
             ),
         };
     }
-    if watch.alert_only {
-        return Err("alert_only only goes with filter = \"port-scan\"".to_string());
-    }
     if let Some(name) = &watch.container {
         if watch.service.is_some() || watch.file.is_some() {
             return Err("each [[watch]] takes one of service, container and file".to_string());
@@ -531,7 +530,6 @@ mod tests {
         for bad in [
             "[[watch]]\nfilter = 'port-scan'\nservice = 'ufw'",
             "[[watch]]\nfilter = 'port-scan'\nfile = '/var/log/ufw.log'",
-            "[[watch]]\nservice = 'sshd'\nalert_only = true",
         ] {
             let err = validate(&toml::from_str(bad).unwrap()).unwrap_err();
             assert!(err.contains("port-scan"), "{bad}: {err}");
@@ -553,6 +551,8 @@ mod tests {
             "[[watch]]\nservice = 'postfix'\nfilter = 'postfix'",
             "[[watch]]\nfile = '/var/log/nginx/access.log'\nfilter = 'nginx'",
             "[[watch]]\ncontainer = 'immich_server'\nfilter = 'immich'",
+            "[[watch]]\nservice = 'sshd'\nalert_only = true",
+            "[[watch]]\nfile = '/srv/app.log'\nfilter = 'nginx'\nalert_only = true",
             "blocklists = ['blocklist-de-ssh', 'spamhaus-drop']",
             "blocklists = ['/etc/vortexwall/mine.txt', 'https://example.com/bans.txt']",
         ] {

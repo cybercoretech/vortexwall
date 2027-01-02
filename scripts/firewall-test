@@ -450,6 +450,32 @@ wait "$daemon" 2>/dev/null || true
 daemon=
 pass "port scans are banned, or only reported from the own network"
 
+# A log that only reports, next to one that bans.
+cat >"$work/config.toml" <<E
+threshold = 3
+[[watch]]
+service = "sshd"
+[[watch]]
+file = "$work/tried.log"
+filter = "nginx"
+alert_only = true
+E
+: >"$work/journal"
+: >"$work/tried.log"
+: >"$work/events/bans.jsonl"
+start
+for i in 1 2 3 4 5 6 7; do
+    echo '203.0.113.50 - bob [31/Dec/2026:12:00:00 +0000] "GET / HTTP/1.1" 401 1 "-" "x"' >>"$work/tried.log"
+done
+logged "[alert] 203.0.113.50 failed 3 times within 10m on $work/tried.log, not banned (alert_only)"
+[[ $(grep -cF '[alert]' "$work/log") -eq 1 ]] || fail "reported the same address twice"
+bans | search -qF '203.0.113.50' && fail "banned someone for a log that only reports"
+grep -q '"net":"203.0.113.50",.*"alert":true' "$work/events/bans.jsonl" || fail "no alert for the notifier"
+kill "$daemon"
+wait "$daemon" 2>/dev/null || true
+daemon=
+pass "a log with alert_only is reported, and never leads to a ban"
+
 # A name that now stands for an address with a ban.
 printf 'allowlist_names = ["home.invalid"]\n' >"$work/config.toml"
 : >"$work/journal"

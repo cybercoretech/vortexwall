@@ -316,8 +316,9 @@ fn limits(cfg: &config::AppConfig, watch: usize) -> String {
     let limits = cfg.limits(watch);
     let own = match cfg.watch.get(watch) {
         Some(watch) if watch.alert_only => {
+            let ports = if watch.is_port_scan() { " ports" } else { "" };
             return format!(
-                "{} ports within {} is a message, never a ban",
+                "{}{ports} within {} is a message, never a ban",
                 limits.threshold,
                 state::duration(limits.window_secs)
             );
@@ -691,6 +692,16 @@ async fn run_daemon(args: Args) -> io::Result<()> {
                 "[limit] {net} not banned: already {} bans this minute (max_bans_per_minute)",
                 cfg.max_bans_per_minute
             ),
+            Some(Action::Alerted(net)) => {
+                let limits = cfg.limits(watch);
+                let window = state::duration(limits.window_secs);
+                let source = cfg.label(watch);
+                println!(
+                    "[alert] {net} failed {} times within {window} on {source}, not banned (alert_only)",
+                    limits.threshold
+                );
+                notify::record_alert(&net, source, now);
+            }
             Some(Action::Scanned(net)) => {
                 let limits = cfg.limits(watch);
                 let window = state::duration(limits.window_secs);
