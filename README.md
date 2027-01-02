@@ -32,6 +32,12 @@ sudo apt install ./vortexwall-x86_64.deb
 sudo dnf install https://github.com/cybercoretech/vortexwall/releases/latest/download/vortexwall-x86_64.rpm
 ```
 
+**Arch Linux,** from the AUR:
+
+```bash
+yay -S vortexwall-bin      # or vortexwall, to build it from source
+```
+
 The packages come with 0.6.0 and later. They install the services too, but
 start nothing. To begin:
 
@@ -44,7 +50,8 @@ asks a few questions and writes the config. Then it starts without banning
 anyone, so you can look first. See [Guided setup](#guided-setup).
 
 There is no package repository yet, so for a new version, run the same commands
-again. What was running is restarted in the same mode, and bans stay. Removing
+again. What was running is restarted in the same mode, and bans stay. On Arch,
+`yay` updates it with everything else, and tells you how to restart it. Removing
 the package lifts every ban. Your settings in `/etc/vortexwall` and the ban
 history in `/var/lib/private/vortexwall` stay until you delete them.
 
@@ -111,7 +118,7 @@ Something wrong or out of date? [Open an issue](https://github.com/cybercoretech
 | **Active bans after a reboot** | Restored | Restored | Restored | Restored | Only permanent ones |
 | **Ban notifications** | Email, ntfy, Discord, Slack, Telegram, Gotify, webhook | Email and many more | Webhook | Slack, email and more | No |
 | **Runs on** | Linux with nftables and systemd | Linux, BSD, macOS | Linux with systemd | Linux, FreeBSD, Windows, Kubernetes | Linux, BSD, macOS |
-| **In distribution packages** | Not yet | Yes | Planned | Yes | Yes |
+| **In distribution packages** | AUR. `.deb` and `.rpm` to download | Yes | Planned | Yes | Yes |
 
 **Choose VortexWall if** you run a Linux server or two, your main worry is
 locking yourself out, and you want to see what would happen before it happens.
@@ -684,7 +691,8 @@ Wi-Fi). Manual use doesn't need it.
 
 ## 🛑 How to fully kill this
 
-With a package: `sudo apt remove vortexwall` or `sudo dnf remove vortexwall`.
+With a package: `sudo apt remove vortexwall` or `sudo dnf remove vortexwall`,
+or on Arch `yay -R vortexwall-bin`.
 Installed by hand, this removes the service and everything it put in the
 firewall:
 
@@ -715,7 +723,7 @@ either way — it's all in the one table `--teardown` deletes.
 - [x] Import of fail2ban's settings
 - [x] Port scans
 - [x] Guided setup
-- [x] Packages for Debian, Ubuntu, Fedora and RHEL
+- [x] Packages for Debian, Ubuntu, Fedora, RHEL and Arch (AUR)
 
 ## 📄 License
 
