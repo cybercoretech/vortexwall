@@ -39,6 +39,9 @@ pub struct Event {
     /// Not a ban: an address that tried many ports.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     scan: bool,
+    /// Not a ban: an address that reached the limit of a log that only reports.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    alert: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -102,6 +105,7 @@ struct Message {
     text: String,
     bans: Vec<Event>,
     scans: Vec<Event>,
+    alerts: Vec<Event>,
 }
 
 enum Failure {
@@ -125,19 +129,36 @@ pub fn record(ban: &Ban, times: u32, now: u64) {
         source: ban.source.clone(),
         times,
         scan: false,
+        alert: false,
     });
 }
 
 /// Leave word of a port scan that isn't a ban.
 pub fn record_scan(net: &Net, source: String, now: u64) {
     pass_on(&Event {
+        scan: true,
+        ..without_ban(net, source, now)
+    });
+}
+
+/// Leave word of an address that reached the limit of a log with `alert_only`.
+pub fn record_alert(net: &Net, source: String, now: u64) {
+    pass_on(&Event {
+        alert: true,
+        ..without_ban(net, source, now)
+    });
+}
+
+fn without_ban(net: &Net, source: String, now: u64) -> Event {
+    Event {
         at: now,
         net: net.to_string(),
         secs: 0,
         source,
         times: 0,
-        scan: true,
-    });
+        scan: false,
+        alert: false,
+    }
 }
 
 fn pass_on(event: &Event) {
@@ -223,21 +244,15 @@ impl Settings {
         if events.len() > MAX_LISTED {
             lines.push(format!("and {} more", events.len() - MAX_LISTED));
         }
-        let (scans, bans): (Vec<Event>, Vec<Event>) = events.into_iter().partition(|e| e.scan);
-        let addresses = |n: usize| match n {
-            1 => "1 address".to_string(),
-            n => format!("{n} addresses"),
-        };
-        let what = match (bans.len(), scans.len()) {
-            (banned, 0) => format!("banned {}", addresses(banned)),
-            (0, seen) => format!("saw {} scanning ports", addresses(seen)),
-            (banned, seen) => format!("banned {} and saw {seen} scanning ports", addresses(banned)),
-        };
+        let (scans, others): (Vec<Event>, Vec<Event>) = events.into_iter().partition(|e| e.scan);
+        let (alerts, bans): (Vec<Event>, Vec<Event>) = others.into_iter().partition(|e| e.alert);
+        let what = summary(bans.len(), scans.len(), alerts.len());
         Message {
             title: format!("VortexWall {what} on {}", self.machine()),
             text: lines.join("\n"),
             bans,
             scans,
+            alerts,
         }
     }
 
@@ -268,7 +283,37 @@ impl Settings {
     }
 }
 
+/// "banned 2 addresses and saw 1 scanning ports"
+fn summary(bans: usize, scans: usize, alerts: usize) -> String {
+    let all = [
+        ("banned", bans, ""),
+        ("saw", scans, " scanning ports"),
+        ("reported", alerts, " without a ban"),
+    ];
+    let mut parts: Vec<String> = Vec::new();
+    for (did, count, what) in all.into_iter().filter(|(_, count, _)| *count > 0) {
+        let unit = match (parts.is_empty(), count) {
+            (false, _) => "",
+            (true, 1) => " address",
+            (true, _) => " addresses",
+        };
+        parts.push(format!("{did} {count}{unit}{what}"));
+    }
+    match parts.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, first)) => format!("{} and {last}", first.join(", ")),
+        None => "banned 0 addresses".to_string(),
+    }
+}
+
 fn describe(ban: &Event) -> String {
+    if ban.alert {
+        return format!(
+            "{} kept failing ({}), not banned because of alert_only",
+            printable(&ban.net),
+            printable(&ban.source)
+        );
+    }
     if ban.scan {
         return format!("{} tried many ports (not banned)", printable(&ban.net));
     }
@@ -365,6 +410,7 @@ impl Channel {
             text,
             bans,
             scans,
+            alerts,
         } = message;
         let both = format!("{title}\n{text}");
         match self {
@@ -392,7 +438,7 @@ impl Channel {
             Channel::Webhook { url, token } => post(
                 web_url(url)?,
                 bearer(token),
-                &json!({"title": title, "message": text, "bans": bans, "scans": scans}),
+                &json!({"title": title, "message": text, "bans": bans, "scans": scans, "alerts": alerts}),
             ),
             Channel::Email {
                 url,
@@ -501,6 +547,7 @@ pub fn test() -> Result<(), String> {
         text: "This is a test. Messages about bans will arrive here.".to_string(),
         bans: Vec::new(),
         scans: Vec::new(),
+        alerts: Vec::new(),
     };
     match settings.deliver(&message, &[]) {
         0 => {

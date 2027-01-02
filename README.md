@@ -290,6 +290,21 @@ ban_secs = 600
 A repeat offender is remembered across all logs. `vortexwall --check` lists
 the limits of each log.
 
+**Not sure about a log yet?** Add `alert_only = true` to it. An address that
+reaches the limit there is then only reported, not banned: in the log, in the
+terminal interface, and as a message if you turned on
+[notifications](#-ban-notifications), at most once an hour per address. Your
+other logs go on banning, and failures on this one don't count toward their
+bans. Happy with what you see? Remove the line, run `vortexwall --check`, and
+restart the service:
+
+```toml
+[[watch]]
+file = "/var/log/nginx/access.log"
+filter = "nginx"
+alert_only = true
+```
+
 **Before you add one:**
 - **Behind a proxy or CDN,** the log may show the proxy's address instead of
   the visitor's, and VortexWall would ban the proxy. Set up real client
@@ -525,7 +540,8 @@ sudo systemctl enable --now vortexwall-notify.service
 
 Bans within 30 seconds of each other arrive as one message. A message names
 your machine, the addresses, how long they are banned and which log caught
-them, never the log lines. If a place can't be reached, VortexWall tries for
+them, never the log lines. Logs with `alert_only` send a message without a ban.
+A webhook gets those under `alerts`, apart from `bans`. If a place can't be reached, VortexWall tries for
 about 3 minutes and then drops that message; `--bans` always has the full list.
 
 The part that controls your firewall still has no internet access: a separate

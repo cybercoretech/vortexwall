@@ -264,6 +264,10 @@ pub fn logins(cfg: &AppConfig, entries: &[Entry], since: u64) -> Vec<Login> {
         }
     }
     for entry in recent {
+        // Nobody is ever banned for these.
+        if cfg.watch.get(entry.watch).is_some_and(|w| w.alert_only) {
+            continue;
+        }
         let ip = match entry.seen {
             // Blocked connections say nothing about how well someone logs in.
             Seen::Login(_) | Seen::Probe { .. } => continue,

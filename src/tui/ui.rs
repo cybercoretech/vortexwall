@@ -792,7 +792,10 @@ fn draw_health(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
         let source: String = source.chars().skip(skip).collect();
         let limits = app.cfg.limits(i);
         let window = crate::state::duration(limits.window_secs);
-        let after = format!("{} in {window}", limits.threshold);
+        let after = match watch.alert_only {
+            true => "message only".to_string(),
+            false => format!("{} in {window}", limits.threshold),
+        };
         Line::from(vec![
             Span::raw(format!("{source:<wide$}")),
             Span::styled(format!("{:<16}", watch.filter), t.muted()),
@@ -855,6 +858,10 @@ fn draw_filters(frame: &mut Frame, app: &App, t: &Theme, area: Rect) {
             .lines()
             .map(|l| Line::styled(l.to_string(), t.strong()));
         lines.extend(block);
+        lines.push(Line::styled(
+            "Add alert_only = true to only get messages at first, and no bans.",
+            t.muted(),
+        ));
         lines.push(Line::styled(
             "Then: vortexwall --check. What each app needs: docs/apps.md",
             t.muted(),

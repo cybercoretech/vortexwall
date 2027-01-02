@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 
 const DAY: u64 = 86_400;
-/// A scan that goes on isn't reported again for this long, in seconds.
-const SCAN_QUIET: u64 = 3600;
+/// What goes on without a ban isn't reported again for this long, in seconds.
+const QUIET: u64 = 3600;
 
 #[derive(Debug)]
 pub struct Ban {
@@ -35,6 +35,8 @@ pub enum Action {
     Protected(IpAddr),
     /// Tried many ports, but may not be banned for it.
     Scanned(Net),
+    /// Crossed the threshold of a log that only reports.
+    Alerted(Net),
 }
 
 /// What one log line says, once read.
@@ -69,6 +71,7 @@ pub fn read_past_login(line: &str) -> Option<(IpAddr, u64)> {
 /// Failures of one log with its own limits, or of all logs without.
 struct Counter {
     limits: Limits,
+    alert_only: bool,
     failures: FailureTracker,
 }
 
@@ -89,23 +92,24 @@ pub struct Engine {
     counter_of: Vec<usize>,
     state: State,
     recent_bans: VecDeque<u64>,
-    /// Scans that were reported, and when.
-    scans: HashMap<Net, u64>,
+    /// What was reported without a ban, by which count, and when.
+    reported: HashMap<(usize, Net), u64>,
     /// What `allowlist_names` stands for now.
     named: Vec<Net>,
 }
 
 impl Engine {
     pub fn new(cfg: AppConfig, state: State) -> Self {
-        let counter = |limits: Limits| Counter {
+        let counter = |limits: Limits, alert_only: bool| Counter {
             failures: FailureTracker::new(limits.window_secs, limits.threshold, cfg.max_tracked),
             limits,
+            alert_only,
         };
-        let mut counters = vec![counter(cfg.general_limits())];
+        let mut counters = vec![counter(cfg.general_limits(), false)];
         let mut counter_of = Vec::new();
         for (index, watch) in cfg.watch.iter().enumerate() {
             if watch.has_own_limits() {
-                counters.push(counter(cfg.limits(index)));
+                counters.push(counter(cfg.limits(index), watch.alert_only));
                 counter_of.push(counters.len() - 1);
             } else {
                 counter_of.push(0);
@@ -117,7 +121,7 @@ impl Engine {
             cfg,
             state,
             recent_bans: VecDeque::new(),
-            scans: HashMap::new(),
+            reported: HashMap::new(),
             named: Vec::new(),
         }
     }
@@ -144,14 +148,17 @@ impl Engine {
 
     /// Every address with failures inside a window, if it can be banned.
     pub fn standing(&self) -> impl Iterator<Item = Standing> + '_ {
-        let all = self.counters.iter().enumerate().flat_map(|(counter, c)| {
-            c.failures.standing().map(move |(net, failures)| Standing {
-                net,
-                counter,
-                failures,
-                threshold: c.limits.threshold,
-            })
-        });
+        let counters = self.counters.iter().enumerate();
+        let all = counters
+            .filter(|(_, c)| !c.alert_only)
+            .flat_map(|(counter, c)| {
+                c.failures.standing().map(move |(net, failures)| Standing {
+                    net,
+                    counter,
+                    failures,
+                    threshold: c.limits.threshold,
+                })
+            });
         all.filter(|s| !detector::is_never_bannable(&s.net.first()))
     }
 
@@ -221,17 +228,23 @@ impl Engine {
         let counter = self.counters.get_mut(index)?;
         counter.failures.record(block, event, line, now)?;
         counter.failures.forget(&block);
+        self.is_news(index, block, now)
+            .then_some(Action::Scanned(block))
+    }
 
-        let reported = self.scans.get(&block);
-        if reported.is_some_and(|at| at + SCAN_QUIET > now) {
-            return None;
+    /// Whether to report an address that won't be banned, or if that was
+    /// done a short while ago.
+    fn is_news(&mut self, counter: usize, block: Net, now: u64) -> bool {
+        let reported = self.reported.get(&(counter, block));
+        if reported.is_some_and(|at| at + QUIET > now) {
+            return false;
         }
         // Source addresses can be made up, so there could be any number.
-        if self.scans.len() >= self.cfg.max_tracked {
-            return None;
+        if self.reported.len() >= self.cfg.max_tracked {
+            return false;
         }
-        self.scans.insert(block, now);
-        Some(Action::Scanned(block))
+        self.reported.insert((counter, block), now);
+        true
     }
 
     /// Whoever logged in recently.
@@ -263,10 +276,15 @@ impl Engine {
         let counter = self.counters.get_mut(index)?;
         let evidence = counter.failures.record(block, event, line, now)?;
         counter.failures.forget(&block);
-        let ban_secs = counter.limits.ban_secs;
+        let (ban_secs, alert_only) = (counter.limits.ban_secs, counter.alert_only);
 
         if self.is_trusted(&block, now) {
             return Some(Action::Spared(block));
+        }
+        if alert_only {
+            return self
+                .is_news(index, block, now)
+                .then_some(Action::Alerted(block));
         }
         while self.recent_bans.front().is_some_and(|t| t + 60 <= now) {
             self.recent_bans.pop_front();
@@ -404,7 +422,7 @@ impl Engine {
         for counter in &mut self.counters {
             counter.failures.prune(now);
         }
-        self.scans.retain(|_, at| *at + SCAN_QUIET > now);
+        self.reported.retain(|_, at| *at + QUIET > now);
         let (reset, trust) = (
             self.cfg.ban_reset_days * DAY,
             self.cfg.trust_login_days * DAY,

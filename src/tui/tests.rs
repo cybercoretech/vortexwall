@@ -456,3 +456,31 @@ fn scans_show_up_live_and_the_filter_can_be_found() {
     let block = filter.unwrap().choice.block();
     assert_eq!(block, "[[watch]]\nfilter = \"port-scan\"");
 }
+
+#[test]
+fn an_alert_only_log_is_shown_as_one() {
+    let toml = "[[watch]]\nservice = 'sshd'\n\
+                [[watch]]\nfile = '/srv/app.log'\nfilter = 'nginx'\nalert_only = true";
+    let mut app = app_with(toml, None);
+    app.line(1, "[alert] 203.0.113.9 failed 5 times within 10m", NOW);
+    assert!(app
+        .log
+        .iter()
+        .any(|l| l.tag == "alert" && l.text.contains("203.0.113.9")));
+    press(&mut app, KeyCode::Char('4'));
+    let health = screen(&app, (100, 40)).join("\n");
+    assert!(health.contains("message only"), "{health}");
+    assert!(health.contains("Only reported: /srv/app.log"), "{health}");
+    press(&mut app, KeyCode::Char('5'));
+    let all = (0..3).map(|_| {
+        let shown = screen(&app, (100, 40)).join("\n");
+        press(&mut app, KeyCode::Down);
+        shown
+    });
+    let all: String = all.collect();
+    assert!(
+        all.contains("Watching /srv/app.log (message only)"),
+        "{all}"
+    );
+    assert!(all.contains("alert_only = true"), "{all}");
+}

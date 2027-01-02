@@ -56,3 +56,5 @@ service = "sshd"    # systemd unit whose journal is watched (also finds "ssh", i
 # filter = "nginx"
 # threshold = 20      # optional: threshold, window_secs and ban_secs for this
 # ban_secs = 600      # log only. Its failures are then counted on their own.
+# alert_only = true   # optional: only report who reaches the limit here, never
+                      # ban. Good for trying out a log.

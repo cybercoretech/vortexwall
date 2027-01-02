@@ -163,7 +163,15 @@ pub fn checks(cfg: &AppConfig, system: &System) -> Vec<(Check, String, String)> 
     let mut filters: Vec<&str> = cfg.watch.iter().map(|w| w.filter.as_str()).collect();
     filters.sort_unstable();
     filters.dedup();
-    let filters = format!("{}: none could be fooled", filters.join(", "));
+    let mut filters = format!("{}: none could be fooled", filters.join(", "));
+    // Easy to forget after trying one out.
+    let reported: Vec<String> = (cfg.watch.iter().enumerate())
+        .filter(|(_, watch)| watch.alert_only)
+        .map(|(index, _)| cfg.label(index))
+        .collect();
+    if !reported.is_empty() {
+        filters += &format!(". Only reported: {}", reported.join(", "));
+    }
     add(Check::Ok, "Filters", filters);
 
     let Some(private) = &system.private else {

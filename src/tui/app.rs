@@ -197,7 +197,11 @@ fn filters(cfg: &AppConfig, readers: &[Reader]) -> Vec<Listed> {
         .into_iter()
         .map(|choice| {
             let uses = |w: &&WatchConfig| w.filter == choice.name;
-            let logs = cfg.watch.iter().filter(uses).map(|w| w.source()).collect();
+            let logs = cfg.watch.iter().filter(uses).map(|w| match w.alert_only {
+                true => format!("{} (message only)", w.source()),
+                false => w.source(),
+            });
+            let logs = logs.collect();
             Listed { choice, logs }
         })
         .collect();
@@ -315,6 +319,7 @@ impl App {
             "spared" => ("spared", Tone::Good),
             "limit" => ("limit", Tone::Ban),
             "scan" => ("scan", Tone::Ban),
+            "alert" => ("alert", Tone::Ban),
             _ => return,
         };
         match tag {
